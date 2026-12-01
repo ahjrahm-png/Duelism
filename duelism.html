@@ -3948,9 +3948,7 @@ function render(){
   updatePreGame();
   applyAuraGlow();
 
-  if(state.winner){
-    document.getElementById("phaseNote").innerHTML = `<b style="color:var(--gold)">Player ${state.winner} wins!</b>`;
-  }
+  // (the result is shown in the win popup only — a line here pushed the whole layout down)
   positionPeekButton();
   broadcastStateIfChanged();
 }
@@ -4638,7 +4636,7 @@ function animateTrayHp(el, from, to){
 // The title shows inside the stats tray as each new game begins (while the board's opening flourish
 // plays), then fades out as the players' stats fade in. A loaded or joined game shows stats right away.
 // Bump with every published change; shown small under the title.
-const APP_VERSION = "v1.15";
+const APP_VERSION = "v1.16";
 document.querySelectorAll("h1.trayColTitle .appVersion").forEach(el=>{ el.textContent = APP_VERSION; });
 let gameStartedFlag = false;
 function isGameStarted(){
@@ -5840,7 +5838,10 @@ window.addEventListener("resize", ()=>{ fitScaleWrap(); positionPeekButton(); })
       const top = sw.getBoundingClientRect().top + window.scrollY;
       const padBottom = parseFloat(getComputedStyle(document.body).paddingBottom) || 0;
       const need = top + sw.offsetHeight + padBottom + 4;
-      const f = (vw <= vh * 1.1 && need > vh) ? Math.max(0.68, vh / need) : 1;
+      // portrait phones and desktop/landscape windows alike: shrink the whole stack to fit the height
+      // (so the puzzle / match bar never pushes the board off the bottom of a laptop screen)
+      // (not phones on their side: they're far too short — shrinking would only make the board tiny)
+      const f = (need > vh && (vw <= vh * 1.1 || vh >= 560)) ? Math.max(0.68, vh / need) : 1;
       if(f < 1){
         sw.style.transformOrigin = "50% 0";
         sw.style.transform = "scale(" + f.toFixed(4) + ")";
