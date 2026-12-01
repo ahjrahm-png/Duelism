@@ -1202,7 +1202,8 @@ function formatHMS(ms){
 
 
 let preGameToken = 0;
-function newGame(){
+function newGame(opts={}){
+  if(!opts.keepMatch) match = null;      // a plain new game is casual
   moveLock = false;
   // Title shows in the tray while the new board deals itself out, then resolves into the players' stats.
   gameStartedFlag = false;
@@ -1250,10 +1251,265 @@ function newGame(){
   timerTotals = {1:0, 2:0};
   timerPlayer = null; timerStartMs = null;
   yyLastPlayer = 1;
-  switchTimer(1);
   setupFlickerPending = true;
+  // Seat setup (v1.10): for a new duel on one device or vs the computer — not the game the app opens into,
+  // puzzles, or online games — one player gives the starting minor VP to a set of pieces, then the other picks a side.
+  seatSetupPending = !!(match && match.chooseSides) && !(typeof mpRoomCode!=="undefined" && mpRoomCode);
+  if(match){ match.counted = false; match.flagged = false; }
+  if(seatSetupPending){
+    moveLock = true;
+    const tok = preGameToken;
+    render();
+    playBoardSetupSpinAnimations();
+    setTimeout(()=>{ if(tok===preGameToken && seatSetupPending) runSeatSetup(); }, (typeof animationLevel!=="undefined" && animationLevel>=2) ? 2300 : 800);
+    return;
+  }
+  if(match) matchAssignSidesWithoutChoice();
+  switchTimer(1);
   startTurnLoop();
   playBoardSetupSpinAnimations();
+}
+
+/* ---------- Seat setup: who gets the starting minor VP, then who plays which side ----------
+   Player A gives the starting minor VP to one set of pieces; that set plays Black (Player 2) and moves second.
+   Player B then chooses White (move first) or Black (move second, +1 minor VP). On one device the players decide
+   between themselves who is A; vs the computer a coin flip decides. Colour and turn order stay tied together
+   (White = Player 1 moves first), so giving the minor to the pieces shown as White swaps the two sets' places. */
+let seatSetupPending = false;
+// The computer's start evaluation (Player 1's view) averages these values on random layouts; it treats them as "even".
+const SEAT_EVAL_BIAS = { easy:23.0, medium:1.2, hard:10.8 };
+function swapSides(){
+  COLORS.forEach(col=>{
+    const a = state.units.find(u=>u.player===1 && u.color===col), b = state.units.find(u=>u.player===2 && u.color===col);
+    [a.r, b.r] = [b.r, a.r]; [a.c, b.c] = [b.c, a.c];
+  });
+}
+function seatEngineState(swap){
+  const S = aiToEngine();
+  if(swap) COLORS.forEach(col=>{
+    const a = S.units.find(u=>u.p===1 && u.col===col), b = S.units.find(u=>u.p===2 && u.col===col);
+    [a.r, b.r] = [b.r, a.r]; [a.c, b.c] = [b.c, a.c];
+  });
+  return S;
+}
+function seatEval(swap){   // the computer's estimate of the start, from Player 1's (White's) view, minus its "even" point
+  const lvl = aiMode.level;
+  return aiCompute({ type:"move", S:seatEngineState(swap), opts:Object.assign({ W:DuelAI.DEFAULT_WEIGHTS }, AI_MOVE_OPTS[lvl]) })
+    .then(res=> res ? res.value - (SEAT_EVAL_BIAS[lvl]||0) : 0);
+}
+function seatNotice(title, html, then){
+  askChoice(title, html, [{label:"OK", value:true}], ()=>then(), { hideCancel:true, noPeek:true });
+}
+function askGiveMinor(title, intro, then){
+  askChoice(title, `${intro}Choose which set of pieces starts with <b>1 minor VP</b>. That set plays <b>Black</b> and moves second; the other set plays <b>White</b> and moves first.`,
+    [ {label:"Black's pieces (as shown now)", value:false}, {label:"White's pieces (the two sets swap places)", value:true} ],
+    (swap)=>{ if(swap){ swapSides(); logMsg("The starting minor VP went to the pieces that were White: the two sets swapped places."); }
+              else logMsg("The starting minor VP stays with Black's pieces."); render(); then(); },
+    { hideCancel:true, noPeek:true });
+}
+function askPickSide(title, intro, then){
+  askChoice(title, `${intro}<b>White</b> moves first. <b>Black</b> moves second and starts with 1 minor VP.`,
+    [ {label:"White — move first", value:1}, {label:"Black — move second, +1 minor VP", value:2} ],
+    (p)=>then(p), { hideCancel:true, noPeek:true });
+}
+function runSeatSetup(){
+  const tok = preGameToken;
+  const live = ()=> tok===preGameToken && seatSetupPending;
+  const m = match, vsC = m.vsComputer, giver = m.giver, chooser = otherId(giver);
+  const gameTag = m.bestOf>1 ? `Game ${m.game} of up to ${m.bestOf} — ` : "";
+  const setWhite = (chooserPick)=>{ m.whiteIs = chooserPick===1 ? chooser : giver; if(vsC) aiMode.player = m.whiteIs==="B" ? 1 : 2; };
+  if(!vsC){
+    const intro = m.game===1 ? "Decide between you who is <b>Player A</b> and who is <b>Player B</b> (a coin flip works).<br><br><b>Player A:</b> "
+                             : `This game <b>${matchName(giver)}</b> gives the minor VP and <b>${matchName(chooser)}</b> picks a side.<br><br><b>${matchName(giver)}:</b> `;
+    askGiveMinor(`${gameTag}${matchName(giver)}`, intro, ()=>{ if(!live()) return;
+      askPickSide(`${gameTag}${matchName(chooser)}`, `<b>${matchName(chooser)}:</b> choose your side. `, (p)=>{ if(!live()) return;
+        setWhite(p);
+        logMsg(`${matchName(m.whiteIs)} plays White (Player 1); ${matchName(otherId(m.whiteIs))} plays Black (Player 2).`);
+        finishSeatSetup(); }); });
+    return;
+  }
+  // vs the computer: A = you, B = the computer
+  const youGive = giver==="A";
+  const lead = m.game===1 ? (youGive ? "You won the coin flip: <b>you</b> give the starting minor VP, then the computer picks its side."
+                                     : "The computer won the coin flip: <b>it</b> gives the starting minor VP, then you pick your side.")
+                          : (youGive ? "This game <b>you</b> give the starting minor VP, then the computer picks its side."
+                                     : "This game <b>the computer</b> gives the starting minor VP, then you pick your side.");
+  seatNotice(`${gameTag}${m.game===1?"Coin Flip":"Choosing Sides"}`, lead, ()=>{ if(!live()) return;
+    if(youGive){
+      askGiveMinor("Give the Minor VP", "", ()=>{ if(!live()) return;
+        aiSetThinking(true, "Computer is choosing its side…");
+        seatEval(false).then(v=>{ aiSetThinking(false); if(!live()) return;
+          const compPick = v > 0 ? 1 : 2; setWhite(compPick);
+          seatNotice("The Computer Chooses", `The computer plays <b>${compPick===1?"White":"Black"}</b>${compPick===1?" and moves first":" and moves second with 1 minor VP"}. You are <b>Player ${3-compPick} (${compPick===1?"Black":"White"})</b>.`, ()=>{ if(live()) finishSeatSetup(); });
+        }); });
+    } else {
+      aiSetThinking(true, "Computer is giving out the minor VP…");
+      Promise.all([seatEval(false), seatEval(true)]).then(([v0, v1])=>{ aiSetThinking(false); if(!live()) return;
+        const swap = Math.abs(v1) < Math.abs(v0);   // you'll take the better side, so it makes the two sides as even as it can
+        if(swap){ swapSides(); logMsg("The computer gave the starting minor VP to the pieces that were White: the two sets swapped places."); }
+        else logMsg("The computer left the starting minor VP with Black's pieces.");
+        render();
+        askPickSide("Choose Your Side", `The computer gave the minor VP to ${swap ? "the pieces that were White — the two sets have swapped places" : "Black's pieces"}. Choose your side. `, (p)=>{ if(!live()) return;
+          setWhite(p); finishSeatSetup(); });
+      }); }
+  });
+}
+/* ---------- Competitive duels (v1.11): choose sides, play clock, best-of series ----------
+   match = null for a casual game. Competitive: the two players are "A" and "B" for the whole series
+   (vs the computer: A = you, B = the computer). Each game, one of them gives the starting minor VP and the
+   other picks a side; who gives alternates game to game (game 1: decided between you, or a coin flip vs the
+   computer). Without choose-sides, sides simply alternate (game 1: A is White on one device, a coin flip vs
+   the computer). The clock counts down for whoever has the turn — or whoever has to answer an open choice. */
+let match = null;
+const otherId = id => id==="A" ? "B" : "A";
+function matchName(id, mid){
+  if(match && match.vsComputer) return id==="A" ? (mid ? "you" : "You") : (mid ? "the computer" : "The computer");
+  return id==="A" ? "Player A" : "Player B";
+}
+function matchIdOf(player){ return player===1 ? match.whiteIs : otherId(match.whiteIs); }
+function matchAssignSidesWithoutChoice(){
+  if(!match || match.chooseSides) return;
+  if(match.game===1) match.whiteIs = match.vsComputer ? (Math.random()<0.5 ? "A" : "B") : "A";
+  else match.whiteIs = otherId(match.whiteIs);
+  if(match.vsComputer) aiMode.player = match.whiteIs==="B" ? 1 : 2;
+  const who = `${matchName(match.whiteIs)} ${match.vsComputer && match.whiteIs==="A" ? "play" : "plays"} White (Player 1) and ${match.vsComputer && match.whiteIs==="A" ? "move" : "moves"} first; ${matchName(otherId(match.whiteIs), true)} ${match.vsComputer && match.whiteIs==="B" ? "play" : "plays"} Black (Player 2).`;
+  logMsg(who);
+  if(match.bestOf>1 || match.vsComputer){
+    const tok = preGameToken;
+    setTimeout(()=>{ if(tok===preGameToken && !document.getElementById("modalRoot").children.length)
+      askChoice(match.bestOf>1 ? `Game ${match.game} of up to ${match.bestOf}` : "Sides", who, [{label:"OK", value:true}], ()=>{}, { hideCancel:true, noPeek:true }); },
+      (typeof animationLevel!=="undefined" && animationLevel>=2) ? 2300 : 800);
+  }
+}
+function startCompetitive(settings){
+  match = { chooseSides:!!settings.chooseSides, clockMin:settings.clockMin|0, bestOf:settings.bestOf||1, vsComputer:!!settings.vsComputer,
+            game:1, score:{A:0,B:0}, giver:"A", whiteIs:"A", counted:false, flagged:false };
+  if(!match.vsComputer && typeof aiStop==="function") aiStop();    // a duel on one device: two people, no computer
+  if(match.vsComputer){ aiMode.enabled = true; aiMode.level = settings.level || aiMode.level; aiMode.player = 2; match.giver = Math.random()<0.5 ? "A" : "B"; }
+  newGame({keepMatch:true});
+  logMsg(`Competitive duel${match.vsComputer ? ` vs the computer (${AI_LEVEL_LABEL[aiMode.level]})` : ""}: ${match.bestOf>1 ? `best of ${match.bestOf}` : "single game"}, clock ${match.clockMin ? match.clockMin+" min each" : "off"}, choose sides ${match.chooseSides ? "on" : "off"}.`);
+  render();
+}
+// Settings screen for a competitive duel (one device or vs the computer). Remembers the last choices.
+function showCompetitiveSetup(opts={}){
+  hideTooltip(); clearPeekHighlights();
+  let saved = {}; try{ saved = JSON.parse(localStorage.getItem("duelismCompetitive")||"{}") || {}; }catch(_){}
+  const cfg = { chooseSides: saved.chooseSides!==false, clockMin: [0,5,10,15].includes(saved.clockMin) ? saved.clockMin : 10, bestOf: [1,3,5].includes(saved.bestOf) ? saved.bestOf : 3 };
+  const root = document.getElementById("modalRoot"); root.innerHTML = "";
+  const overlay = document.createElement("div"); overlay.className="overlay";
+  const wrap = document.createElement("div"); wrap.className="modal-wrap";
+  const modal = document.createElement("div"); modal.className="modal";
+  const rows = [
+    ["chooseSides", "Choose sides", [[true,"On"],[false,"Off"]], "One player gives the starting minor VP to a set of pieces; the other picks a side. Roles alternate each game."],
+    ["clockMin", "Play clock (each)", [[0,"Off"],[5,"5 min"],[10,"10 min"],[15,"15 min"]], "Runs for whoever must act, including answering a choice. Running out loses the game."],
+    ["bestOf", "Series", [[1,"Single game"],[3,"Best of 3"],[5,"Best of 5"]], ""],
+  ];
+  function draw(){
+    modal.innerHTML = `<h3>New Competitive Duel${opts.vsComputer ? ` vs Computer (${AI_LEVEL_LABEL[opts.level]})` : ""}</h3>`;
+    rows.forEach(([key,label,choices,note])=>{
+      const h = document.createElement("p"); h.innerHTML = `<b>${label}</b>${note ? `<br><span style="font-size:11.5px; opacity:.7;">${note}</span>` : ""}`; h.style.margin = "12px 0 6px"; modal.appendChild(h);
+      const box = document.createElement("div"); box.className = "segRow"; box.style.cssText = "display:flex; gap:6px; flex-wrap:wrap;";
+      choices.forEach(([val,txt])=>{ const b = document.createElement("button"); b.textContent = txt;
+        if(cfg[key]!==val) b.className = "secondary"; b.style.flex = "1 1 0";
+        b.onclick = ()=>{ cfg[key] = val; draw(); }; box.appendChild(b); });
+      modal.appendChild(box);
+    });
+    const row = document.createElement("div"); row.className = "opts"; row.style.marginTop = "16px";
+    const go = document.createElement("button"); go.textContent = "Start";
+    go.onclick = async ()=>{ try{ localStorage.setItem("duelismCompetitive", JSON.stringify(cfg)); }catch(_){}
+      root.innerHTML = ""; resetPeekButton();
+      if(typeof mpRoomCode!=="undefined" && mpRoomCode){ try{ await mpLeaveRoom(); }catch(_){} }
+      startCompetitive(Object.assign({}, cfg, { vsComputer:!!opts.vsComputer, level:opts.level })); };
+    const cancel = document.createElement("button"); cancel.className = "secondary"; cancel.textContent = "Cancel";
+    cancel.onclick = ()=>{ root.innerHTML = ""; resetPeekButton(); };
+    row.appendChild(go); row.appendChild(cancel); modal.appendChild(row);
+  }
+  draw();
+  wrap.appendChild(modal); positionModalNextToPeek(wrap); overlay.appendChild(wrap); root.appendChild(overlay);
+}
+
+function nextMatchGame(){
+  match.game++; match.giver = otherId(match.giver);
+  newGame({keepMatch:true});
+}
+function matchTarget(){ return Math.floor(match.bestOf/2) + 1; }
+function matchScoreLine(){ return `${matchName("A")} ${match.score.A} – ${match.score.B} ${matchName("B", true)}`; }
+// Records the result once; returns { seriesOver, seriesWinner }.
+function matchRecordWin(player){
+  if(!match) return null;
+  if(!match.counted){ match.counted = true; match.score[matchIdOf(player)]++; }
+  const t = matchTarget(), w = match.score.A>=t ? "A" : match.score.B>=t ? "B" : null;
+  return { seriesOver: !!w || match.bestOf===1, seriesWinner: w };
+}
+// ----- the match bar (like the puzzle bar): each side's name, clock and series wins; whose clock is running -----
+function matchSyncBar(){
+  const on = !!match && !puzzle;
+  if(document.body.classList.contains("match-mode") !== on){
+    document.body.classList.toggle("match-mode", on);
+    const refit = ()=>window.dispatchEvent(new Event("resize")); refit(); requestAnimationFrame(()=>requestAnimationFrame(refit)); setTimeout(refit, 300);
+  }
+  if(!on || !state) return;
+  let bar = document.getElementById("matchBar");
+  if(!bar){
+    bar = document.createElement("div"); bar.id = "matchBar";
+    const side = p=>`<div class="mbSide" data-p="${p}"><div class="mbLbl"></div><div class="mbRow"><span class="mbClock"></span><span class="mbPips"></span></div></div>`;
+    bar.innerHTML = side(1) + `<div class="mbMid"><div class="mbScore"></div><div class="mbGame"></div></div>` + side(2);
+    document.querySelector(".table").appendChild(bar);
+  }
+  const known = !seatSetupPending;
+  [1,2].forEach(p=>{
+    const side = bar.querySelector(`.mbSide[data-p="${p}"]`), id = known ? matchIdOf(p) : null;
+    // White is always the left side and Black the right (as in the puzzle bar), so the label just names the player
+    const short = id ? (match.vsComputer ? (id==="A" ? "You" : "Computer") : matchName(id)) : (p===1 ? "White" : "Black");
+    const lbl = side.querySelector(".mbLbl"); lbl.textContent = short; lbl.title = `${p===1 ? "White" : "Black"} (Player ${p})${id ? " — " + matchName(id) : ""}`;
+    const clk = side.querySelector(".mbClock");
+    if(match.clockMin){ const ms = clockRemainingMs(p); clk.textContent = fmtClock(ms); clk.classList.toggle("low", ms < 30000); }
+    else clk.textContent = "";
+    clk.style.display = match.clockMin ? "" : "none";
+    const pips = side.querySelector(".mbPips");
+    if(match.bestOf>1 && id){ const n = matchTarget(), w = match.score[id];
+      pips.innerHTML = Array.from({length:n}, (_,i)=>`<span class="mbPip${i<w?" won":""}"></span>`).join(""); }
+    else pips.innerHTML = "";
+    side.classList.toggle("ticking", !!state && !state.winner && !seatSetupPending && timerPlayer===p);
+  });
+  bar.querySelector(".mbGame").textContent = match.bestOf>1 ? `Game ${match.game} · Best of ${match.bestOf}` : "Competitive";
+  const sc = bar.querySelector(".mbScore");
+  sc.textContent = seatSetupPending ? "Choosing sides…" : (match.bestOf>1 ? `${match.score[matchIdOf(1)]} – ${match.score[matchIdOf(2)]}` : "Single game");   // White's wins – Black's wins, matching the sides
+  sc.classList.toggle("small", seatSetupPending || match.bestOf===1);
+  bar.querySelector(".mbScore").title = match.bestOf>1 ? matchScoreLine() : "";
+}
+
+// ----- play clock -----
+function clockRemainingMs(player){ return match.clockMin*60000 - getPlayerElapsedMs(player); }
+function fmtClock(ms){ const t = Math.max(0, Math.ceil(ms/1000)); return `${Math.floor(t/60)}:${String(t%60).padStart(2,"0")}`; }
+setInterval(()=>{
+  matchSyncBar();
+  if(!match || !match.clockMin || !state) return;
+  if(state.winner || seatSetupPending || timerPlayer===null || match.flagged) return;
+  if(clockRemainingMs(timerPlayer) <= 0){
+    const loser = timerPlayer, winner = 3 - loser;
+    match.flagged = true;
+    state.winner = winner; state.winReason = "time";
+    switchTimer(null);
+    if(typeof aiToken!=="undefined") aiToken++;
+    if(typeof aiSetThinking==="function") aiSetThinking(false);
+    moveLock = true;
+    logMsg(`<b style="color:var(--gold)">Player ${loser} ran out of time. Player ${winner} wins!</b>`);
+    document.getElementById("modalRoot").innerHTML = "";
+    render();
+    showWinModal(winner);
+  }
+}, 250);
+
+function finishSeatSetup(){
+  seatSetupPending = false;
+  moveLock = false;
+  if(typeof aiMode!=="undefined" && aiMode.enabled) logMsg(`New game vs the computer (${AI_LEVEL_LABEL[aiMode.level]}). You are Player ${3-aiMode.player} (${aiMode.player===1?"Black":"White"}).`);
+  if(match && match.vsComputer) aiMode.player = match.whiteIs==="B" ? 1 : 2;
+  switchTimer(1);
+  startTurnLoop();
+  render();
+  if(typeof aiSchedule==="function") aiSchedule();
 }
 
 function shuffle(a){
@@ -2671,10 +2927,31 @@ function showWinModal(player){
   const overlay = document.createElement("div"); overlay.className="overlay";
   const wrap = document.createElement("div"); wrap.className="modal-wrap";
   const modal = document.createElement("div"); modal.className="modal winbanner";
-  modal.innerHTML = `<h2>Player ${player} Wins!</h2><p>Collected all 6 major VP colors.</p>`;
+  const how = state.winReason==="time" ? `Player ${3-player} ran out of time.` : "Collected all 6 major VP colors.";
   const row = document.createElement("div"); row.className="opts";
-  const newGameBtn = document.createElement("button"); newGameBtn.textContent = "New Game";
-  newGameBtn.onclick = ()=>{ root.innerHTML=""; resetPeekButton(); newGame(); };
+  const newGameBtn = document.createElement("button");
+  if(match){
+    const res = matchRecordWin(player), who = matchName(matchIdOf(player));
+    if(match.bestOf>1 && res.seriesWinner){
+      modal.innerHTML = `<h2>${res.seriesWinner==="A" && match.vsComputer ? "You win the series!" : `${matchName(res.seriesWinner)} ${res.seriesWinner==="A" && match.vsComputer ? "win" : "wins"} the series!`}</h2><p>${how} Final score: ${matchScoreLine()}.</p>`;
+      const saved = { chooseSides:match.chooseSides, clockMin:match.clockMin, bestOf:match.bestOf, vsComputer:match.vsComputer, level:aiMode.level };
+      newGameBtn.textContent = "New Series";
+      newGameBtn.onclick = ()=>{ root.innerHTML=""; resetPeekButton(); startCompetitive(saved); };
+    } else if(match.bestOf>1){
+      modal.innerHTML = `<h2>Player ${player} (${matchName(matchIdOf(player), true)}) wins game ${match.game}!</h2><p>${how} Series: ${matchScoreLine()} — first to ${matchTarget()}.</p>`;
+      newGameBtn.textContent = `Next Game (Game ${match.game+1})`;
+      newGameBtn.onclick = ()=>{ root.innerHTML=""; resetPeekButton(); nextMatchGame(); };
+    } else {
+      modal.innerHTML = `<h2>Player ${player} Wins!</h2><p>${how}</p>`;
+      const saved = { chooseSides:match.chooseSides, clockMin:match.clockMin, bestOf:match.bestOf, vsComputer:match.vsComputer, level:aiMode.level };
+      newGameBtn.textContent = "New Competitive Duel";
+      newGameBtn.onclick = ()=>{ root.innerHTML=""; resetPeekButton(); startCompetitive(saved); };
+    }
+  } else {
+    modal.innerHTML = `<h2>Player ${player} Wins!</h2><p>${how}</p>`;
+    newGameBtn.textContent = "New Game";
+    newGameBtn.onclick = ()=>{ root.innerHTML=""; resetPeekButton(); newGame(); };
+  }
   const closeBtn = document.createElement("button"); closeBtn.className="secondary"; closeBtn.textContent = "Close";
   closeBtn.onclick = ()=>{ root.innerHTML=""; resetPeekButton(); }; // leaves the board frozen as-is — state.winner already blocks further turns
   row.appendChild(newGameBtn); row.appendChild(closeBtn);
@@ -4151,7 +4428,7 @@ function animateTrayHp(el, from, to){
 // The title shows inside the stats tray as each new game begins (while the board's opening flourish
 // plays), then fades out as the players' stats fade in. A loaded or joined game shows stats right away.
 // Bump with every published change; shown small under the title.
-const APP_VERSION = "v1.9";
+const APP_VERSION = "v1.11";
 document.querySelectorAll("h1.trayColTitle .appVersion").forEach(el=>{ el.textContent = APP_VERSION; });
 let gameStartedFlag = false;
 function isGameStarted(){
@@ -4687,12 +4964,13 @@ function showMultiplayer(entry){
     const inRoom = typeof mpRoomCode!=="undefined" && mpRoomCode;
     modal.innerHTML = `
       <h3>Play vs Computer — ${AI_LEVEL_LABEL[level]}</h3>
-      <p>Which side do you want? Player 1 moves first; Player 2 starts with 1 minor VP.</p>
+      <p><b>Casual:</b> pick your side — Player 1 moves first; Player 2 starts with 1 minor VP. <b>Competitive:</b> set choosing sides, a play clock and a series.</p>
       <p style="font-size:12px; opacity:.75;">This ends your current game${inRoom ? " and leaves your online room" : ""}.</p>
     `;
     addOpts([
-      { label:"Play as Player 1", onClick: ()=>{ closeModal(); aiStart(level, 1); } },
-      { label:"Play as Player 2", onClick: ()=>{ closeModal(); aiStart(level, 2); } },
+      { label:"Casual — Play as Player 1", onClick: ()=>{ closeModal(); aiStart(level, 1); } },
+      { label:"Casual — Play as Player 2", onClick: ()=>{ closeModal(); aiStart(level, 2); } },
+      { label:"Competitive…", onClick: ()=>{ closeModal(); showCompetitiveSetup({vsComputer:true, level}); } },
       { label:"Back", onClick: ()=>renderComputerLevel(), secondary:true },
     ]);
   }
@@ -4954,6 +5232,7 @@ function decodeGameState(code){
 }
 
 function applyLoadedState(loaded){
+  match = null; seatSetupPending = false;   // a loaded game is played casually
   state = loaded;
   moveLock = false;
   selectedUnit = null;
@@ -5251,6 +5530,7 @@ function showLog(){
 function showRules(){
   askChoice("Rules Summary", `
     <b>Setup:</b> 16 tiles shuffled into a 4×4 grid. Player 1's three pieces (Red/Yellow/Blue) start on the three Yin tiles; Player 2's on the three Yang tiles. All pieces start at 8 HP. Player 1 moves first, so to balance that, Player 2 starts with 1 minor VP.<br><br>
+    <b>Competitive duels:</b> optional choosing sides (one player gives the starting minor VP to one set of pieces, which plays Black and moves second; the other picks White or Black — the roles alternate each game), a play clock (5, 10 or 15 min each; it runs for whoever must act, including answering a choice; running out loses) and a best-of-3 or 5 series.<br><br>
     <b>Movement:</b> move one untapped piece to any empty tile sharing its row or column — but not a row/column already occupied by one of your <i>other</i> pieces. Moving taps the piece; when all of a player's pieces are tapped, they all untap. No legal moves → your tapped and untapped pieces swap states (tapped ones untap, untapped ones tap), and you continue your turn with a newly-untapped piece.<br><br>
     <b>Yin/Yang tiles:</b> each has 3 gems of one color and 1 gem of another — landing there deals 3 damage to the opponent's piece matching the first color and 1 damage to the opponent's piece matching the second.<br><br>
     <b>Defeat:</b> a piece hits 0 HP → resets to 8 HP, opponent gains a major VP (or 2 minor VP if they already hold that color).<br><br>
@@ -6391,7 +6671,7 @@ function aiSetThinking(on, text){
 }
 
 function aiIsComputersTurn(){
-  return aiMode.enabled && state && !state.winner && state.current===aiMode.player;
+  return aiMode.enabled && state && !state.winner && !(typeof seatSetupPending!=="undefined" && seatSetupPending) && state.current===aiMode.player;
 }
 
 function aiSchedule(){
@@ -6545,7 +6825,7 @@ function aiStop(){
   render();
 }
 
-async function aiStart(level, humanPlayer){
+async function aiStart(level, humanPlayer){   // casual game vs the computer (competitive ones go through startCompetitive)
   if(typeof mpRoomCode!=="undefined" && mpRoomCode){ try{ await mpLeaveRoom(); }catch(_){} }
   aiMode.enabled = true; aiMode.level = level; aiMode.player = humanPlayer===1 ? 2 : 1;
   newGame();
@@ -6803,7 +7083,8 @@ async function startPuzzle(spec, target){
   startTurnLoop();
   playBoardSetupSpinAnimations();
 }
-function newPuzzle(levels){     // levels: [Length, Slack, Imbalance], each 0 easiest … 2 hardest, or 3 = random; none → open the sliders
+function newPuzzle(levels){
+  match = null; seatSetupPending = false;     // levels: [Length, Slack, Imbalance], each 0 easiest … 2 hardest, or 3 = random; none → open the sliders
   if(!Array.isArray(levels)){ pzSliderDialog(); return; }
   try{ localStorage.setItem("duelismPuzzleLevels3", JSON.stringify(levels)); }catch(_){}
   const rolled = levels.map(v=>v===PZ_RANDOM);
@@ -7030,7 +7311,8 @@ confirmNewGame = function(){
   modal.innerHTML = `<h3>New Game</h3><p>${inProgress ? "Starting something new ends the current game." : "What would you like to play?"}</p>`;
   const row = document.createElement("div"); row.className = "opts";
   const add = (label, fn, cls)=>{ const x = document.createElement("button"); x.textContent = label; if(cls) x.className = cls; x.onclick = ()=>{ root.innerHTML = ""; resetPeekButton(); fn(); }; row.appendChild(x); };
-  add("New Duel", ()=>newGame());
+  add("New Casual Duel", ()=>newGame());
+  add("New Competitive Duel", ()=>showCompetitiveSetup({vsComputer:false}));
   add("New Puzzle", ()=>newPuzzle());
   if(puzzle) add("Restart Puzzle", ()=>restartPuzzle());
   add("Cancel", ()=>{}, "secondary");
@@ -7058,6 +7340,25 @@ confirmNewGame = function(){
 })();
 </script>
 <style>
+
+  /* same box and line heights as the puzzle bar (label 11px + an 18px row; middle 26px number + 9px caption), so the layout fits the same */
+  #matchBar{ display:none; }
+  body.match-mode #matchBar{ display:grid; grid-column:1 / -1; order:1; grid-template-columns:1fr auto 1fr; align-items:center; gap:8px;
+    padding:6px 12px; background:var(--panel); border:1px solid rgba(216,178,92,.7); border-radius:12px; box-shadow:0 3px 10px rgba(0,0,0,.45); }
+  #matchBar .mbSide{ display:flex; flex-direction:column; align-items:center; gap:4px; min-width:0; border-radius:8px; outline:1px solid transparent; outline-offset:2px; transition:outline-color .3s, box-shadow .3s; }
+  #matchBar .mbSide.ticking{ outline-color:var(--gold); box-shadow:0 0 10px 2px rgba(216,178,92,.35); }
+  #matchBar .mbLbl{ font-family:"Cinzel", serif; font-size:11px; letter-spacing:.12em; color:var(--gold); text-transform:uppercase; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+  #matchBar .mbRow{ display:flex; align-items:center; gap:6px; height:18px; }
+  #matchBar .mbClock{ font-family:"Cinzel", serif; font-weight:700; font-size:15px; line-height:18px; font-variant-numeric:tabular-nums; color:var(--dim); }
+  #matchBar .mbSide.ticking .mbClock{ color:#fff; }
+  #matchBar .mbClock.low{ color:var(--red) !important; }
+  #matchBar .mbPips{ display:flex; gap:4px; }
+  #matchBar .mbPip{ width:9px; height:9px; border-radius:50%; border:1.5px solid var(--gold); box-sizing:border-box; }
+  #matchBar .mbPip.won{ background:var(--gold); box-shadow:0 0 6px rgba(216,178,92,.7); }
+  #matchBar .mbMid{ display:flex; flex-direction:column; align-items:center; gap:1px; padding:0 6px; font-family:"Cinzel", serif; }
+  #matchBar .mbScore{ font-weight:700; font-size:26px; line-height:1; min-height:26px; color:#fff; text-shadow:0 0 10px rgba(0,0,0,.6); white-space:nowrap; }
+  #matchBar .mbScore.small{ font-size:13px; line-height:26px; color:var(--dim); font-weight:400; }
+  #matchBar .mbGame{ font-size:9px; letter-spacing:.16em; text-transform:uppercase; color:var(--dim); white-space:nowrap; }
   #puzzleBar{ display:none; }
   body.puzzle-mode #puzzleBar{ display:grid; grid-column:1 / -1; order:1; grid-template-columns:1fr auto 1fr; align-items:center; gap:8px;
     padding:6px 12px; background:var(--panel); border:1px solid rgba(216,178,92,.7); border-radius:12px; box-shadow:0 3px 10px rgba(0,0,0,.45); }
