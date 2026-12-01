@@ -1254,17 +1254,20 @@ function newGame(opts={}){
   setupFlickerPending = true;
   // Seat setup (v1.10): for a new duel on one device or vs the computer — not the game the app opens into,
   // puzzles, or online games — one player gives the starting minor VP to a set of pieces, then the other picks a side.
-  seatSetupPending = !!(match && match.chooseSides) && !(typeof mpRoomCode!=="undefined" && mpRoomCode);
+  seatSetupPending = !!(match && match.chooseSides);
   if(match){ match.counted = false; match.flagged = false; }
+  if(typeof mpRoomCode!=="undefined" && mpRoomCode){ mpWinShown = false; mpSetupSeen = null; if(!match) mpSeatFromMatch(); }
   if(seatSetupPending){
     moveLock = true;
     const tok = preGameToken;
     render();
     playBoardSetupSpinAnimations();
+    if(mpInRoom()){ mpPublishMatch(); mpPublishSetup({ step:"give" }); return; }   // online: the room drives the steps on both devices
     setTimeout(()=>{ if(tok===preGameToken && seatSetupPending) runSeatSetup(); }, (typeof animationLevel!=="undefined" && animationLevel>=2) ? 2300 : 800);
     return;
   }
   if(match) matchAssignSidesWithoutChoice();
+  if(mpInRoom()){ mpSeatFromMatch(); mpPublishMatch(); }
   switchTimer(1);
   startTurnLoop();
   playBoardSetupSpinAnimations();
@@ -1364,17 +1367,19 @@ let match = null;
 const otherId = id => id==="A" ? "B" : "A";
 function matchName(id, mid){
   if(match && match.vsComputer) return id==="A" ? (mid ? "you" : "You") : (mid ? "the computer" : "The computer");
+  if(match && match.online) return id===mpMyId() ? (mid ? "you" : "You") : (mid ? "your friend" : "Your friend");
   return id==="A" ? "Player A" : "Player B";
 }
 function matchIdOf(player){ return player===1 ? match.whiteIs : otherId(match.whiteIs); }
 function matchAssignSidesWithoutChoice(){
   if(!match || match.chooseSides) return;
-  if(match.game===1) match.whiteIs = match.vsComputer ? (Math.random()<0.5 ? "A" : "B") : "A";
+  if(match.game===1) match.whiteIs = (match.vsComputer || match.online) ? (Math.random()<0.5 ? "A" : "B") : "A";
   else match.whiteIs = otherId(match.whiteIs);
   if(match.vsComputer) aiMode.player = match.whiteIs==="B" ? 1 : 2;
-  const who = `${matchName(match.whiteIs)} ${match.vsComputer && match.whiteIs==="A" ? "play" : "plays"} White (Player 1) and ${match.vsComputer && match.whiteIs==="A" ? "move" : "moves"} first; ${matchName(otherId(match.whiteIs), true)} ${match.vsComputer && match.whiteIs==="B" ? "play" : "plays"} Black (Player 2).`;
+  const youW = (match.vsComputer && match.whiteIs==="A") || (match.online && match.whiteIs===mpMyId()), youB = !youW && (match.vsComputer || match.online);
+  const who = `${matchName(match.whiteIs)} ${youW ? "play" : "plays"} White (Player 1) and ${youW ? "move" : "moves"} first; ${matchName(otherId(match.whiteIs), true)} ${youB ? "play" : "plays"} Black (Player 2).`;
   logMsg(who);
-  if(match.bestOf>1 || match.vsComputer){
+  if(match.bestOf>1 || match.vsComputer || match.online){
     const tok = preGameToken;
     setTimeout(()=>{ if(tok===preGameToken && !document.getElementById("modalRoot").children.length)
       askChoice(match.bestOf>1 ? `Game ${match.game} of up to ${match.bestOf}` : "Sides", who, [{label:"OK", value:true}], ()=>{}, { hideCancel:true, noPeek:true }); },
@@ -1382,8 +1387,9 @@ function matchAssignSidesWithoutChoice(){
   }
 }
 function startCompetitive(settings){
-  match = { chooseSides:!!settings.chooseSides, clockMin:settings.clockMin|0, bestOf:settings.bestOf||1, vsComputer:!!settings.vsComputer,
-            game:1, score:{A:0,B:0}, giver:"A", whiteIs:"A", counted:false, flagged:false };
+  const online = mpInRoom() && !settings.vsComputer;
+  match = { chooseSides:!!settings.chooseSides, clockMin:settings.clockMin|0, bestOf:settings.bestOf||1, vsComputer:!!settings.vsComputer, online,
+            game:1, score:{A:0,B:0}, giver: online ? (Math.random()<0.5 ? "A" : "B") : "A", whiteIs: online ? null : "A", counted:false, flagged:false, nonce:mpNewNonce() };
   if(!match.vsComputer && typeof aiStop==="function") aiStop();    // a duel on one device: two people, no computer
   if(match.vsComputer){ aiMode.enabled = true; aiMode.level = settings.level || aiMode.level; aiMode.player = 2; match.giver = Math.random()<0.5 ? "A" : "B"; }
   newGame({keepMatch:true});
@@ -1418,7 +1424,11 @@ function showCompetitiveSetup(opts={}){
     const go = document.createElement("button"); go.textContent = "Start";
     go.onclick = async ()=>{ try{ localStorage.setItem("duelismCompetitive", JSON.stringify(cfg)); }catch(_){}
       root.innerHTML = ""; resetPeekButton();
-      if(typeof mpRoomCode!=="undefined" && mpRoomCode){ try{ await mpLeaveRoom(); }catch(_){} }
+      if(mpInRoom() && !opts.vsComputer){                       // online: the host starts it on both devices; the guest asks the host
+        if(mpRole==="guest") return mpRequestGame("competitive", Object.assign({}, cfg));
+        return startCompetitive(Object.assign({}, cfg, { vsComputer:false }));
+      }
+      if(mpInRoom()){ try{ await mpLeaveRoom(); }catch(_){} }
       startCompetitive(Object.assign({}, cfg, { vsComputer:!!opts.vsComputer, level:opts.level })); };
     const cancel = document.createElement("button"); cancel.className = "secondary"; cancel.textContent = "Cancel";
     cancel.onclick = ()=>{ root.innerHTML = ""; resetPeekButton(); };
@@ -1429,7 +1439,8 @@ function showCompetitiveSetup(opts={}){
 }
 
 function nextMatchGame(){
-  match.game++; match.giver = otherId(match.giver);
+  match.game++; match.giver = otherId(match.giver); match.nonce = mpNewNonce();
+  if(match.online) match.whiteIs = match.chooseSides ? null : match.whiteIs;
   newGame({keepMatch:true});
 }
 function matchTarget(){ return Math.floor(match.bestOf/2) + 1; }
@@ -1479,6 +1490,144 @@ function matchSyncBar(){
   bar.querySelector(".mbScore").title = match.bestOf>1 ? matchScoreLine() : "";
 }
 
+// ----- online rooms (v1.12): the host starts every game; competitive play syncs through the room -----
+// Room fields: state (the board, as before), match (host → guest: settings, game number, score, who gives the
+// minor, who is White), setup (choosing-sides steps, written by whichever device acts), clock (both clocks,
+// written by the device that just switched them), gameRequest / gameResponse (guest asks, host answers).
+// Online, Player A is always the host and Player B the guest.
+let mpRoomRefs = [];
+let mpClockSeq = 0, mpApplyingClock = false, mpSetupSeen = null, mpWinShown = false, mpReqSeen = null, mpRespSeen = null;
+const mpInRoom = ()=> typeof mpRoomCode!=="undefined" && !!mpRoomCode;
+function mpMyId(){ return mpRole==="host" ? "A" : "B"; }
+function mpSeatFromMatch(){
+  if(!mpInRoom()) return;
+  mpLocalPlayerNumber = (match && match.whiteIs) ? (match.whiteIs===mpMyId() ? 1 : 2) : (mpRole==="host" ? 1 : 2);
+}
+function mpFriendName(mid){ return mid ? "your friend" : "Your friend"; }
+function mpWrite(field, val){ if(mpInRoom() && window.FB?.ready) window.FB.set(window.FB.ref(`rooms/${mpRoomCode}/${field}`), val).catch(()=>{}); }
+function mpNewNonce(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
+function mpPublishMatch(){
+  if(!mpInRoom() || mpRole!=="host") return;
+  mpWrite("match", match ? { active:true, nonce:match.nonce, chooseSides:match.chooseSides, clockMin:match.clockMin, bestOf:match.bestOf,
+                             game:match.game, score:match.score, giver:match.giver, whiteIs:match.whiteIs||"" }
+                         : { active:false, nonce:mpNewNonce() });
+}
+function mpPublishSetup(obj){ mpWrite("setup", Object.assign({ nonce:match.nonce, game:match.game }, obj)); }
+function mpSubscribeMatchChannels(code){
+  const sub = (field, fn)=>{ const r = window.FB.ref(`rooms/${code}/${field}`); mpRoomRefs.push(r); window.FB.onValue(r, snap=>{ try{ fn(snap.val()); }catch(e){ console.error(e); } }); };
+  sub("match", mpOnMatch);
+  sub("setup", mpOnSetup);
+  sub("clock", mpOnClock);
+  sub("gameRequest", mpOnGameRequest);
+  sub("gameResponse", mpOnGameResponse);
+}
+// guest: follow the host's match
+function mpOnMatch(m){
+  if(!m || mpRole!=="guest") return;
+  mpApplyingRemoteState = true;
+  try{ mpOnMatchInner(m); } finally { mpApplyingRemoteState = false; }
+}
+function mpOnMatchInner(m){
+  if(!m.active){
+    if(match){ match = null; seatSetupPending = false; moveLock = false; }
+    mpSeatFromMatch(); render(); return;
+  }
+  const fresh = !match || match.nonce!==m.nonce;
+  match = Object.assign(match || {}, { chooseSides:!!m.chooseSides, clockMin:m.clockMin|0, bestOf:m.bestOf||1, vsComputer:false, online:true,
+                                       game:m.game, score:m.score || {A:0,B:0}, giver:m.giver, whiteIs:m.whiteIs || null, nonce:m.nonce });
+  if(fresh){
+    match.counted = false; match.flagged = false; mpWinShown = false; mpSetupSeen = null;
+    ++preGameToken;
+    timerTotals = {1:0, 2:0}; timerPlayer = null; timerStartMs = null;
+    const root = document.getElementById("modalRoot"); if(root) root.innerHTML = "";
+    if(match.chooseSides && !match.whiteIs){ seatSetupPending = true; moveLock = true; }
+    else {
+      seatSetupPending = false; moveLock = false; mpSeatFromMatch(); mpApplyingClock = true; switchTimer(1); mpApplyingClock = false;
+      if(match.whiteIs){                                   // tell the guest which side they have, as the host's device does
+        const youW = match.whiteIs===mpMyId(), tok = preGameToken;
+        const who = youW ? "You play White (Player 1) and move first; your friend plays Black (Player 2)." : "Your friend plays White (Player 1) and moves first; you play Black (Player 2).";
+        logMsg(who);
+        setTimeout(()=>{ if(tok===preGameToken && !document.getElementById("modalRoot").children.length)
+          askChoice(match.bestOf>1 ? `Game ${match.game} of up to ${match.bestOf}` : "Sides", who, [{label:"OK", value:true}], ()=>{}, { hideCancel:true, noPeek:true }); },
+          (typeof animationLevel!=="undefined" && animationLevel>=2) ? 2300 : 800);
+      }
+    }
+  } else mpSeatFromMatch();
+  render();
+}
+// both: the choosing-sides steps
+function mpOnSetup(st){
+  if(!st || !match || st.nonce!==match.nonce) return;
+  const key = st.nonce + ":" + st.step; if(mpSetupSeen===key) return; mpSetupSeen = key;
+  const tok = preGameToken;
+  const delay = st.step==="give" ? ((typeof animationLevel!=="undefined" && animationLevel>=2) ? 2300 : 800) : 0;
+  setTimeout(()=>{ if(tok===preGameToken && match && st.nonce===match.nonce) mpSeatStep(st); }, delay);
+}
+function mpWaiting(title, text){ askChoice(title, text, [{label:"OK", value:true}], ()=>{}, { hideCancel:true, noPeek:true }); }
+function mpSeatStep(st){
+  const me = mpMyId(), giver = match.giver, chooser = otherId(giver);
+  const tag = match.bestOf>1 ? `Game ${match.game} of up to ${match.bestOf} — ` : "";
+  if(st.step==="give"){
+    if(me===giver) askGiveMinor(`${tag}Give the Minor VP`, match.game===1 ? "You won the coin flip. " : "This game you give the minor VP. ", ()=>mpPublishSetup({ step:"pick" }));
+    else mpWaiting(`${tag}Choosing Sides`, `${match.game===1 ? "Your friend won the coin flip and is" : "Your friend is"} giving the starting minor VP to one set of pieces. Then you pick your side.`);
+  } else if(st.step==="pick"){
+    if(me===chooser) askPickSide(`${tag}Choose Your Side`, "Your friend has given out the starting minor VP. Choose your side. ", (p)=>mpPublishSetup({ step:"done", pick:p }));
+    else mpWaiting(`${tag}Choosing Sides`, "Your friend is choosing a side.");
+  } else if(st.step==="done" && seatSetupPending){
+    const root = document.getElementById("modalRoot"); if(root) root.innerHTML = "";
+    match.whiteIs = st.pick===1 ? chooser : giver;
+    mpSeatFromMatch();
+    logMsg(`${match.whiteIs===me ? "You play" : "Your friend plays"} White (Player 1) and moves first.`);
+    finishSeatSetup();
+    mpPublishMatch();            // (host) record who is White, for a friend who rejoins
+  }
+}
+// both: clocks — the device that switched them reports both totals and whose clock is running
+function mpSendClock(){
+  if(!mpInRoom() || !match || !match.clockMin || mpApplyingRemoteState || mpApplyingClock) return;
+  mpWrite("clock", { nonce:match.nonce, t1:Math.round(getPlayerElapsedMs(1)), t2:Math.round(getPlayerElapsedMs(2)), running:timerPlayer||0, from:mpRole, seq:++mpClockSeq });
+}
+function mpOnClock(c){
+  if(!c || c.from===mpRole || !match || c.nonce!==match.nonce) return;
+  timerTotals = {1:c.t1||0, 2:c.t2||0}; timerPlayer = c.running || null; timerStartMs = timerPlayer ? performance.now() : null;
+}
+// both: show the result when the winning move (or a flag fall) happened on the other device
+function mpMaybeShowRemoteWin(){
+  if(!state) return;
+  if(!state.winner){ mpWinShown = false; return; }
+  if(mpWinShown) return;
+  mpWinShown = true;
+  if(match && state.vp[state.winner].major.length < 6) state.winReason = "time";
+  switchTimer(null);
+  if(!document.querySelector("#modalRoot .winbanner")) showWinModal(state.winner);
+}
+// guest asks the host for a new game; the host accepts or declines
+function mpRequestGame(kind, settings){
+  const nonce = mpNewNonce();
+  mpWrite("gameRequest", { from:mpRole, kind, settings: settings || null, nonce });
+  askChoice("Request Sent", `Asked your friend to start a new ${kind==="competitive" ? "competitive" : "casual"} duel. The host starts every game in this room.`, [{label:"OK", value:true}], ()=>{}, { hideCancel:true, noPeek:true });
+}
+function mpDescribeSettings(st){
+  return `${st.bestOf>1 ? `best of ${st.bestOf}` : "single game"}, clock ${st.clockMin ? st.clockMin+" min each" : "off"}, choose sides ${st.chooseSides ? "on" : "off"}`;
+}
+function mpOnGameRequest(req){
+  if(!req || req.from===mpRole || mpRole!=="host" || mpReqSeen===req.nonce) return;
+  mpReqSeen = req.nonce;
+  const what = req.kind==="competitive" ? `a competitive duel (${mpDescribeSettings(req.settings||{})})` : "a new casual duel";
+  askChoice("Your Friend Asks", `Your friend would like to start ${what}. This ends the current game.`,
+    [{label:"Accept", value:true}, {label:"Decline", value:false}],
+    (ok)=>{ mpWrite("gameResponse", { from:mpRole, nonce:req.nonce, accepted:!!ok });
+            if(!ok) return;
+            if(req.kind==="competitive") startCompetitive(Object.assign({}, req.settings, { vsComputer:false })); else newGame(); },
+    { hideCancel:true, noPeek:true });
+}
+function mpOnGameResponse(resp){
+  if(!resp || resp.from===mpRole || mpRole!=="guest" || mpRespSeen===resp.nonce) return;
+  mpRespSeen = resp.nonce;
+  if(!resp.accepted) askChoice("Request Declined", "Your friend declined the new game.", [{label:"OK", value:true}], ()=>{}, { hideCancel:true, noPeek:true });
+}
+{ const _sw = switchTimer; switchTimer = function(){ const out = _sw.apply(this, arguments); mpSendClock(); return out; }; }
+
 // ----- play clock -----
 function clockRemainingMs(player){ return match.clockMin*60000 - getPlayerElapsedMs(player); }
 function fmtClock(ms){ const t = Math.max(0, Math.ceil(ms/1000)); return `${Math.floor(t/60)}:${String(t%60).padStart(2,"0")}`; }
@@ -1486,6 +1635,7 @@ setInterval(()=>{
   matchSyncBar();
   if(!match || !match.clockMin || !state) return;
   if(state.winner || seatSetupPending || timerPlayer===null || match.flagged) return;
+  if(mpInRoom() && mpConnected && mpLocalPlayerNumber!==state.current) return;   // online: the device running this turn calls time
   if(clockRemainingMs(timerPlayer) <= 0){
     const loser = timerPlayer, winner = 3 - loser;
     match.flagged = true;
@@ -2954,7 +3104,10 @@ function showWinModal(player){
   }
   const closeBtn = document.createElement("button"); closeBtn.className="secondary"; closeBtn.textContent = "Close";
   closeBtn.onclick = ()=>{ root.innerHTML=""; resetPeekButton(); }; // leaves the board frozen as-is — state.winner already blocks further turns
-  row.appendChild(newGameBtn); row.appendChild(closeBtn);
+  if(mpInRoom() && mpRole==="guest"){
+    modal.innerHTML += `<p style="font-size:12px; opacity:.75;">${match && match.bestOf>1 && newGameBtn.textContent.startsWith("Next") ? "Your friend (the host) starts the next game." : "The host starts each game — use New Game to ask for another."}</p>`;
+  } else row.appendChild(newGameBtn);
+  row.appendChild(closeBtn);
   modal.appendChild(row);
   wrap.appendChild(modal);
   attachPeekButton(overlay, wrap, [], {});
@@ -4428,7 +4581,7 @@ function animateTrayHp(el, from, to){
 // The title shows inside the stats tray as each new game begins (while the board's opening flourish
 // plays), then fades out as the players' stats fade in. A loaded or joined game shows stats right away.
 // Bump with every published change; shown small under the title.
-const APP_VERSION = "v1.11";
+const APP_VERSION = "v1.12";
 document.querySelectorAll("h1.trayColTitle .appVersion").forEach(el=>{ el.textContent = APP_VERSION; });
 let gameStartedFlag = false;
 function isGameStarted(){
@@ -4619,7 +4772,8 @@ function showSettings(){
 const MP_ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O/1/I — easy to read aloud or type
 
 let mpRoomCode = null;
-let mpLocalPlayerNumber = null;  // 1 (host) or 2 (joined via a code/link) once connected
+let mpLocalPlayerNumber = null;  // the seat this browser plays: 1 (White) or 2 (Black). Casual: host 1, guest 2; competitive: set by choosing sides
+let mpRole = null;               // "host" (created the room) or "guest" (joined it) — fixed for the whole visit
 let mpApplyingRemoteState = false; // guards render() from re-broadcasting a state we just received
 let mpLastSentStateCode = null;
 let mpConnected = false; // derived from the other player's presence flag in the room
@@ -4646,7 +4800,7 @@ function roomLink(code){
 }
 
 function teardownMpConnection(){
-  if(!window.FB?.ready) { mpRoomCode = null; mpLocalPlayerNumber = null; mpConnected = false; return; }
+  if(!window.FB?.ready) { mpRoomCode = null; mpLocalPlayerNumber = null; mpRole = null; mpConnected = false; return; }
   if(mpStateRef) window.FB.off(mpStateRef);
   if(mpPresenceRef) window.FB.off(mpPresenceRef);
   if(mpLoadRequestRef) window.FB.off(mpLoadRequestRef);
@@ -4656,15 +4810,17 @@ function teardownMpConnection(){
   mpStateRef = mpPresenceRef = mpLoadRequestRef = mpLoadResponseRef = null;
   mpRoomCode = null;
   mpLocalPlayerNumber = null;
+  mpRole = null;
   mpConnected = false;
+  mpRoomRefs.forEach(r=>{ try{ window.FB.off(r); }catch(_){} }); mpRoomRefs = [];
 }
 
 // Explicit "I'm leaving" — separate from teardownMpConnection() so the other player finds out
 // immediately, rather than waiting on Firebase's onDisconnect (which only fires once the browser
 // itself notices the connection is gone — fine for an accidental drop, slower for a deliberate one).
 async function mpLeaveRoom(){
-  if(mpRoomCode && mpLocalPlayerNumber && window.FB?.ready){
-    const field = mpLocalPlayerNumber===1 ? "hostPresent" : "guestPresent";
+  if(mpRoomCode && mpRole && window.FB?.ready){
+    const field = mpRole==="host" ? "hostPresent" : "guestPresent";
     try{ await window.FB.set(window.FB.ref(`rooms/${mpRoomCode}/${field}`), false); }catch(err){}
   }
   teardownMpConnection();
@@ -4691,8 +4847,8 @@ function applyRemoteMoveAnimationHints(oldUnits, newUnits){
 // again when the page returned, so the other side saw "your friend disconnected" and (worse) stopped
 // sending moves. Re-arming onDisconnect and setting the flag back to true on every reconnect fixes that.
 async function mpAnnouncePresence(){
-  if(!mpRoomCode || !mpLocalPlayerNumber || !window.FB?.ready) return;
-  const field = mpLocalPlayerNumber===1 ? "hostPresent" : "guestPresent";
+  if(!mpRoomCode || !mpRole || !window.FB?.ready) return;
+  const field = mpRole==="host" ? "hostPresent" : "guestPresent";
   const ref = window.FB.ref(`rooms/${mpRoomCode}/${field}`);
   try{
     await window.FB.onDisconnectSet(ref, false);
@@ -4716,9 +4872,11 @@ function subscribeToRoom(code){
       const newState = decodeGameState(code2);
       applyRemoteMoveAnimationHints(oldUnits, newState.units);
       state = newState;
+      mpLastSentStateCode = code2;          // this board came from the room — never echo it back as if it were ours
       selectedUnit = null;
-      moveLock = false;
+      moveLock = !!seatSetupPending;
       render();
+      mpMaybeShowRemoteWin();
     }
     catch(err){ /* malformed/out-of-sync packet — keep local state rather than crash */ }
     mpApplyingRemoteState = false;
@@ -4728,7 +4886,7 @@ function subscribeToRoom(code){
   window.FB.onValue(mpPresenceRef, (snapshot)=>{
     const data = snapshot.val();
     if(!data) return;
-    const otherPresent = mpLocalPlayerNumber===1 ? !!data.guestPresent : !!data.hostPresent;
+    const otherPresent = mpRole==="host" ? !!data.guestPresent : !!data.hostPresent;
     if(otherPresent && !mpConnected){
       mpConnected = true;
       if(mpOnConnectionOpen) mpOnConnectionOpen(mpLocalPlayerNumber);
@@ -4741,16 +4899,18 @@ function subscribeToRoom(code){
   mpLoadRequestRef = window.FB.ref(`rooms/${code}/loadRequest`);
   window.FB.onValue(mpLoadRequestRef, (snapshot)=>{
     const req = snapshot.val();
-    if(!req || req.from===mpLocalPlayerNumber) return; // ignore our own request echoing back
+    if(!req || req.from===mpRole) return; // ignore our own request echoing back
     let loaded;
     try{ loaded = decodeGameState(req.code); } catch(err){ return; }
     if(mpOnLoadRequest) mpOnLoadRequest(loaded);
   });
 
+  mpSubscribeMatchChannels(code);
+
   mpLoadResponseRef = window.FB.ref(`rooms/${code}/loadResponse`);
   window.FB.onValue(mpLoadResponseRef, (snapshot)=>{
     const resp = snapshot.val();
-    if(!resp || resp.from===mpLocalPlayerNumber) return; // ignore our own response echoing back
+    if(!resp || resp.from===mpRole) return; // ignore our own response echoing back
     if(mpOnLoadResponse) mpOnLoadResponse(!!resp.accepted);
   });
 }
@@ -4760,7 +4920,7 @@ async function mpHostRoom(){
   teardownMpConnection();
   const code = generateRoomCode();
   mpRoomCode = code;
-  mpLocalPlayerNumber = 1;
+  mpLocalPlayerNumber = 1; mpRole = "host";
   const roomRef = window.FB.ref(`rooms/${code}`);
   await window.FB.set(roomRef, {
     createdAt: Date.now(),
@@ -4781,7 +4941,7 @@ async function mpJoinRoom(rawCode){
   if(!snapshot.exists()) throw new Error("That room code doesn't exist");
   teardownMpConnection();
   mpRoomCode = code;
-  mpLocalPlayerNumber = 2;
+  mpLocalPlayerNumber = 2; mpRole = "guest";
   await window.FB.update(roomRef, { guestPresent: true });
   window.FB.onDisconnectSet(window.FB.ref(`rooms/${code}/guestPresent`), false);
   subscribeToRoom(code);
@@ -4812,6 +4972,7 @@ function broadcastStateIfChanged(){
 // act, and only on their own turn.
 function isMyTurnOrLocal(){
   if(turnStartPending) return false;
+  if(seatSetupPending) return false;       // sides are still being chosen
   if(moveLock) return false;               // a move is still resolving (next turn hasn't begun yet)
   return !mpConnected || mpLocalPlayerNumber===state.current;
 }
@@ -4933,12 +5094,12 @@ function showMultiplayer(entry){
     const aiOn = typeof aiMode!=="undefined" && aiMode.enabled;
     modal.innerHTML = `
       <h3>Multiplayer</h3>
-      <p>Start a room and send a friend the link or code, join theirs with their 5-character code — or play against the computer.</p>
+      <p>Create a room and send a friend the link or code, or join theirs with their 5-character code. Once you're connected, the host starts every game from New Game — casual or competitive. Or play against the computer.</p>
       ${aiOn ? `<p style="color:var(--gold);">You're playing the computer (${AI_LEVEL_LABEL[aiMode.level]}) as Player ${aiMode.player===1?2:1}.</p>` : ``}
     `;
     const btns = [
-      { label:"Host a New Game", onClick: ()=>renderStart() },
-      { label:"Join with a Code", onClick: ()=>renderJoinInput() },
+      { label:"Create a Room", onClick: ()=>renderStart() },
+      { label:"Join a Room", onClick: ()=>renderJoinInput() },
       { label: aiOn ? "New Game vs Computer" : "Play vs Computer", onClick: ()=>renderComputerLevel() },
     ];
     if(aiOn) btns.push({ label:"Stop Playing Computer", onClick: ()=>{ aiStop(); closeModal(); } });
@@ -4978,20 +5139,20 @@ function showMultiplayer(entry){
   async function renderStart(){
     mpOnConnectionOpen = ()=>renderConnected();
     mpOnConnectionClosed = ()=>renderDisconnected();
-    modal.innerHTML = `<h3>Host a New Game</h3><p>Creating your room…</p>`;
+    modal.innerHTML = `<h3>Create a Room</h3><p>Creating your room…</p>`;
     addOpts([{ label:"Close", onClick: closeModal, secondary:true }]);
     await waitForFirebaseReady();
     if(!window.FB?.ready){
-      renderError("Host a New Game", "Couldn't reach the database — check that Firebase is set up correctly.");
+      renderError("Create a Room", "Couldn't reach the database — check that Firebase is set up correctly.");
       return;
     }
     let code;
     try{ code = await mpHostRoom(); }
-    catch(err){ renderError("Host a New Game", "Couldn't create a room — check your connection and try again."); return; }
+    catch(err){ renderError("Create a Room", "Couldn't create a room — check your connection and try again."); return; }
     const isLocalFile = location.protocol==="file:";
     modal.innerHTML = `
-      <h3>Host a New Game</h3>
-      <p>Send this link to your friend — opening it takes them straight into your game.</p>
+      <h3>Create a Room</h3>
+      <p>Send this link to your friend — opening it takes them straight into your room. You're the host: once they've joined, start any game from New Game (casual or competitive).</p>
       ${isLocalFile ? `<p style="font-size:11px; opacity:.7; color:var(--red);">This copy is a local file, so the link would only open on this computer. Hosting it (e.g. GitHub Pages) would make it work for anyone.</p>` : ``}
       <p style="font-size:11px; opacity:.6;">Pastes as a clickable "Join my Duelism game!" link in email/Discord/Slack, or as a plain link anywhere that doesn't support rich text. Or just share the code: <b style="color:var(--gold); letter-spacing:.15em;">${code}</b></p>
       <p id="mpWaitingText" style="margin-top:14px;"></p>
@@ -5009,7 +5170,7 @@ function showMultiplayer(entry){
 
   function renderJoinInput(prefillCode){
     modal.innerHTML = `
-      <h3>Join Game</h3>
+      <h3>Join a Room</h3>
       <p>Enter the 5-character code your friend gave you, then tap Join.</p>
       <input id="mpCodeInput" maxlength="5" placeholder="XXXXX" style="
         width:100%; box-sizing:border-box; text-align:center; font-size:22px; letter-spacing:.3em;
@@ -5036,16 +5197,16 @@ function showMultiplayer(entry){
   async function renderJoining(code){
     mpOnConnectionOpen = ()=>renderConnected();
     mpOnConnectionClosed = ()=>renderDisconnected();
-    modal.innerHTML = `<h3>Join Game</h3><p>Joining room ${code}…</p>`;
+    modal.innerHTML = `<h3>Join a Room</h3><p>Joining room ${code}…</p>`;
     addOpts([]);
     await waitForFirebaseReady();
     if(!window.FB?.ready){
-      renderError("Join Game", "Couldn't reach the database — check that Firebase is set up correctly.");
+      renderError("Join a Room", "Couldn't reach the database — check that Firebase is set up correctly.");
       return;
     }
     try{ await mpJoinRoom(code); }
     catch(err){
-      modal.innerHTML = `<h3>Join Game</h3><p style="color:var(--red);">${err.message || "Couldn't join that room."}</p>`;
+      modal.innerHTML = `<h3>Join a Room</h3><p style="color:var(--red);">${err.message || "Couldn't join that room."}</p>`;
       addOpts([
         { label:"Try Again", onClick: ()=>renderJoinInput(code) },
         { label:"Close", onClick: closeModal, secondary:true },
@@ -5057,7 +5218,8 @@ function showMultiplayer(entry){
     modal.innerHTML = `
       <h3>Multiplayer</h3>
       <p style="color:var(--gold); font-size:14px;">✓ Connected!</p>
-      <p style="font-size:11px; opacity:.6;">You're playing as Player ${mpLocalPlayerNumber}, room ${mpRoomCode}. If your friend's connection drops, they can rejoin any time with the same code — your game stays exactly where it is.</p>
+      <p style="font-size:12px;">${mpRole==="host" ? "You're the host. Start each game from <b>New Game</b> — a casual or a competitive duel; it starts on both devices." : "Your friend is the host and starts each game. Use <b>New Game</b> to ask them for a casual or competitive duel."}</p>
+      <p style="font-size:11px; opacity:.6;">Room ${mpRoomCode} — you're playing as Player ${mpLocalPlayerNumber} right now. If a connection drops, rejoin any time with the same code — the game stays exactly where it is.</p>
     `;
     addOpts([
       { label:"Close", onClick: closeModal, secondary:true },
@@ -5259,13 +5421,13 @@ mpOnLoadRequest = function(loaded){
   const accept = document.createElement("button"); accept.textContent = "Accept";
   accept.onclick = ()=>{
     applyLoadedState(loaded); // broadcasts the new state back to them automatically via render()
-    if(mpRoomCode) window.FB.set(window.FB.ref(`rooms/${mpRoomCode}/loadResponse`), { from: mpLocalPlayerNumber, accepted:true }).catch(()=>{});
+    if(mpRoomCode) window.FB.set(window.FB.ref(`rooms/${mpRoomCode}/loadResponse`), { from: mpRole, accepted:true }).catch(()=>{});
     root.innerHTML = "";
     resetPeekButton();
   };
   const decline = document.createElement("button"); decline.textContent = "Decline"; decline.className="secondary";
   decline.onclick = ()=>{
-    if(mpRoomCode) window.FB.set(window.FB.ref(`rooms/${mpRoomCode}/loadResponse`), { from: mpLocalPlayerNumber, accepted:false }).catch(()=>{});
+    if(mpRoomCode) window.FB.set(window.FB.ref(`rooms/${mpRoomCode}/loadResponse`), { from: mpRole, accepted:false }).catch(()=>{});
     root.innerHTML = "";
     resetPeekButton();
   };
@@ -5427,7 +5589,7 @@ function showSaveLoad(){
       }
       addOpts([{ label:"Close", onClick: closeModal, secondary:true }]);
     };
-    if(mpRoomCode) window.FB.set(window.FB.ref(`rooms/${mpRoomCode}/loadRequest`), { from: mpLocalPlayerNumber, code }).catch(()=>{});
+    if(mpRoomCode) window.FB.set(window.FB.ref(`rooms/${mpRoomCode}/loadRequest`), { from: mpRole, code }).catch(()=>{});
   }
 
   renderChoice();
@@ -7311,8 +7473,13 @@ confirmNewGame = function(){
   modal.innerHTML = `<h3>New Game</h3><p>${inProgress ? "Starting something new ends the current game." : "What would you like to play?"}</p>`;
   const row = document.createElement("div"); row.className = "opts";
   const add = (label, fn, cls)=>{ const x = document.createElement("button"); x.textContent = label; if(cls) x.className = cls; x.onclick = ()=>{ root.innerHTML = ""; resetPeekButton(); fn(); }; row.appendChild(x); };
-  add("New Casual Duel", ()=>newGame());
-  add("New Competitive Duel", ()=>showCompetitiveSetup({vsComputer:false}));
+  if(mpInRoom() && mpRole==="guest"){
+    add("Ask for a Casual Duel", ()=>mpRequestGame("casual"));
+    add("Ask for a Competitive Duel", ()=>showCompetitiveSetup({vsComputer:false}));
+  } else {
+    add("New Casual Duel", ()=>newGame());
+    add("New Competitive Duel", ()=>showCompetitiveSetup({vsComputer:false}));
+  }
   add("New Puzzle", ()=>newPuzzle());
   if(puzzle) add("Restart Puzzle", ()=>restartPuzzle());
   add("Cancel", ()=>{}, "secondary");
