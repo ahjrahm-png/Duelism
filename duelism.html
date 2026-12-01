@@ -1121,7 +1121,7 @@ const NAMED_CARDS = [
   { name:"Life", special:false,
     text:"If your pieces are missing at least 4 HP, heal 4 HP split among them however you like. Then you may spend 2 minor VP to take another turn. If they're missing less than 4, take another turn instead." },
   { name:"Good", special:false,
-    text:"Your opponent puts 4 damage on their piece with the most HP. If this defeats it, you gain a major VP in a color you don't have yet, chosen by your opponent." },
+    text:"Put 4 damage on your opponent's piece with the most HP. If this defeats it, you gain a major VP in a color you don't have yet, chosen by your opponent." },
   { name:"Love", special:true,
     text:"", specialText:"Swap places with your opponent's piece of the same color, then resolve the space you land on." },
   { name:"Hate", special:false,
@@ -2400,12 +2400,10 @@ function runNamedCard(name, unit){
         }
       };
       if(tied.length>1){
-        // It's the opponent's own pieces taking the damage, so ties among them are the
-        // opponent's call, not the mover's — same "whose pieces, whose choice" pattern as Evil.
-        switchTimer(opp);
-        askChoice("Good — Opponent's Choice", `Player ${opp}, multiple of your pieces are tied for the most HP. Choose which one takes 4 damage.`,
+        // v1.9: you put the damage on, so ties are yours (the general tie rule) — same wording as Death.
+        askChoice("Good — Your Choice", `Player ${mover}, several of Player ${opp}'s pieces are tied for the most HP. Choose which one takes 4 damage.`,
           tied.map(u=>({label:`${cw(u.color)} piece (${u.hp} HP)`, value:u, color:COLOR_HEX[u.color]})),
-          (target)=>{ switchTimer(mover); applyGood(target); });
+          (target)=>{ applyGood(target); });
       } else {
         applyGood(tied[0]);
       }
@@ -4153,7 +4151,7 @@ function animateTrayHp(el, from, to){
 // The title shows inside the stats tray as each new game begins (while the board's opening flourish
 // plays), then fades out as the players' stats fade in. A loaded or joined game shows stats right away.
 // Bump with every published change; shown small under the title.
-const APP_VERSION = "v1.8";
+const APP_VERSION = "v1.9";
 document.querySelectorAll("h1.trayColTitle .appVersion").forEach(el=>{ el.textContent = APP_VERSION; });
 let gameStartedFlag = false;
 function isGameStarted(){
@@ -5912,7 +5910,7 @@ function* named(E, name, ui){
       const maxHP = Math.max(...theirs.map(i=>E.units[i].hp));
       const tied = theirs.filter(i=>E.units[i].hp===maxHP);
       let target;
-      if(tied.length>1){ const k = yield { p:o, kind:"goodtie", opts:tied.slice() }; target = tied[k]; }
+      if(tied.length>1){ const k = yield { p:mover, kind:"goodtie", opts:tied.slice() }; target = tied[k]; }   // you put the damage on, so ties are yours (v1.9)
       else target = tied[0];
       if(E.units[target].hp <= 4){
         yield* damage(E, target, 4, u.col, { chooseAffinityFor:o });
