@@ -1256,6 +1256,7 @@ function newGame(opts={}){
   // puzzles, or online games — one player gives the starting minor VP to a set of pieces, then the other picks a side.
   seatSetupPending = !!(match && match.chooseSides);
   if(match){ match.counted = false; match.flagged = false; }
+  if(seatSetupPending) state.vp[2].minor = 0;   // nobody holds the starting minor until it's given out
   if(typeof mpRoomCode!=="undefined" && mpRoomCode){ mpWinShown = false; mpSetupSeen = null; if(!match) mpSeatFromMatch(); }
   if(seatSetupPending){
     moveLock = true;
@@ -1293,6 +1294,7 @@ function seatEngineState(swap){
     const a = S.units.find(u=>u.p===1 && u.col===col), b = S.units.find(u=>u.p===2 && u.col===col);
     [a.r, b.r] = [b.r, a.r]; [a.c, b.c] = [b.c, a.c];
   });
+  S.vp[2].min = 1;          // judge the position as it will be once Black has the starting minor
   return S;
 }
 function seatEval(swap){   // the computer's estimate of the start, from Player 1's (White's) view, minus its "even" point
@@ -1304,10 +1306,11 @@ function seatNotice(title, html, then){
   askChoice(title, html, [{label:"OK", value:true}], ()=>then(), { hideCancel:true, noPeek:true });
 }
 function askGiveMinor(title, intro, then){
-  askChoice(title, `${intro}Choose which set of pieces starts with <b>1 minor VP</b>. That set plays <b>Black</b> and moves second; the other set plays <b>White</b> and moves first.`,
-    [ {label:"Black's pieces (as shown now)", value:false}, {label:"White's pieces (the two sets swap places)", value:true} ],
-    (swap)=>{ if(swap){ swapSides(); logMsg("The starting minor VP went to the pieces that were White: the two sets swapped places."); }
-              else logMsg("The starting minor VP stays with Black's pieces."); render(); then(); },
+  askChoice(title, `${intro}Neither set of pieces has the starting minor VP yet. Give <b>1 minor VP</b> to one set: that set will play <b>Black</b> and move second, and the other set will play <b>White</b> and move first.`,
+    [ {label:"Give it to the pieces shown as Black", value:false}, {label:"Give it to the pieces shown as White (the two sets swap colours)", value:true} ],
+    (swap)=>{ if(swap){ swapSides(); logMsg("The starting minor VP went to the pieces shown as White: the two sets swapped colours, and they now play Black."); }
+              else logMsg("The starting minor VP went to the pieces shown as Black.");
+              state.vp[2].minor = 1; render(); then(); },
     { hideCancel:true, noPeek:true });
 }
 function askPickSide(title, intro, then){
@@ -1333,13 +1336,9 @@ function runSeatSetup(){
   }
   // vs the computer: A = you, B = the computer
   const youGive = giver==="A";
-  const lead = m.game===1 ? (youGive ? "You won the coin flip: <b>you</b> give the starting minor VP, then the computer picks its side."
-                                     : "The computer won the coin flip: <b>it</b> gives the starting minor VP, then you pick your side.")
-                          : (youGive ? "This game <b>you</b> give the starting minor VP, then the computer picks its side."
-                                     : "This game <b>the computer</b> gives the starting minor VP, then you pick your side.");
-  seatNotice(`${gameTag}${m.game===1?"Coin Flip":"Choosing Sides"}`, lead, ()=>{ if(!live()) return;
+  { // no separate coin-flip popup: go straight to the first choice
     if(youGive){
-      askGiveMinor("Give the Minor VP", "", ()=>{ if(!live()) return;
+      askGiveMinor(`${gameTag}Give the Minor VP`, m.game===1 ? "You won the coin flip. " : "This game you give the minor VP; the computer then picks its side. ", ()=>{ if(!live()) return;
         aiSetThinking(true, "Computer is choosing its side…");
         seatEval(false).then(v=>{ aiSetThinking(false); if(!live()) return;
           const compPick = v > 0 ? 1 : 2; setWhite(compPick);
@@ -1349,13 +1348,14 @@ function runSeatSetup(){
       aiSetThinking(true, "Computer is giving out the minor VP…");
       Promise.all([seatEval(false), seatEval(true)]).then(([v0, v1])=>{ aiSetThinking(false); if(!live()) return;
         const swap = Math.abs(v1) < Math.abs(v0);   // you'll take the better side, so it makes the two sides as even as it can
-        if(swap){ swapSides(); logMsg("The computer gave the starting minor VP to the pieces that were White: the two sets swapped places."); }
-        else logMsg("The computer left the starting minor VP with Black's pieces.");
+        if(swap){ swapSides(); logMsg("The computer gave the starting minor VP to the pieces shown as White: the two sets swapped colours, and they now play Black."); }
+        else logMsg("The computer gave the starting minor VP to the pieces shown as Black.");
+        state.vp[2].minor = 1;
         render();
-        askPickSide("Choose Your Side", `The computer gave the minor VP to ${swap ? "the pieces that were White — the two sets have swapped places" : "Black's pieces"}. Choose your side. `, (p)=>{ if(!live()) return;
+        askPickSide(`${gameTag}Choose Your Side`, `${m.game===1 ? "The computer won the coin flip and" : "This game the computer"} gave the starting minor VP to ${swap ? "the pieces that were shown as White — the two sets have swapped colours, so those pieces now play Black" : "the pieces shown as Black"}. Choose your side. `, (p)=>{ if(!live()) return;
           setWhite(p); finishSeatSetup(); });
       }); }
-  });
+  }
 }
 /* ---------- Competitive duels (v1.11): choose sides, play clock, best-of series ----------
    match = null for a casual game. Competitive: the two players are "A" and "B" for the whole series
@@ -1520,6 +1520,7 @@ function mpSubscribeMatchChannels(code){
   sub("clock", mpOnClock);
   sub("gameRequest", mpOnGameRequest);
   sub("gameResponse", mpOnGameResponse);
+  sub("fx", mpOnFx);
 }
 // guest: follow the host's match
 function mpOnMatch(m){
@@ -1627,6 +1628,58 @@ function mpOnGameResponse(resp){
   if(!resp.accepted) askChoice("Request Declined", "Your friend declined the new game.", [{label:"OK", value:true}], ()=>{}, { hideCancel:true, noPeek:true });
 }
 { const _sw = switchTimer; switchTimer = function(){ const out = _sw.apply(this, arguments); mpSendClock(); return out; }; }
+
+// ----- animations on the other device: the device resolving a move records each damage and heal (who hit whom,
+// how much, when); the record travels with the board, and the receiving device replays the beams, HP ticks and
+// defeat pulses with the same timing instead of just jumping to the new numbers.
+let mpFxBuf = [], mpFxEpoch = 0, mpFxSeq = 0, mpFxPending = null, mpFxDone = null;
+function mpFxRecording(){ return mpInRoom() && !mpApplyingRemoteState && typeof animationLevel!=="undefined"; }
+function mpFxPush(ev){
+  if(!mpFxBuf.length) mpFxEpoch = performance.now();
+  ev.t = Math.round(performance.now() - mpFxEpoch);
+  mpFxBuf.push(ev);
+}
+{ const _dmg = damage;
+  damage = function(unit, amt, sourceColor, opts={}){
+    const rec = mpFxRecording() && amt > 0, from = opts.from || arcSourceDefault, before = unit.hp;
+    const applied = _dmg.apply(this, arguments);
+    if(rec) mpFxPush({ k:"d", from: from ? state.units.indexOf(from) : -1, to: state.units.indexOf(unit), amt, applied, def: applied>0 && applied===before });
+    return applied;
+  };
+  const _heal = heal;
+  heal = function(unit, amt){
+    const before = unit.hp, out = _heal.apply(this, arguments), gained = unit.hp - before;
+    if(mpFxRecording() && gained > 0) mpFxPush({ k:"h", to: state.units.indexOf(unit), gained });
+    return out;
+  };
+}
+// Called with the new board's units already in place: hold each touched number at its old value right away,
+// then let the beams fly and the numbers tick on the original schedule (after the piece's glide, if it moved).
+function mpPrepareFx(evs, moved){
+  if(!evs || !evs.length || animationLevel===0) return;
+  const hi = animationLevel>=2, base = moved ? getMoveAnimMs() + 120 : 60;
+  const landAfter = hi ? 820 : 520, step = hi ? 130 : 100, t0 = performance.now();
+  evs.forEach(ev=>{
+    const to = state.units[ev.to]; if(!to) return;
+    const at = t0 + base + ev.t;
+    if(ev.k==="d" && ev.applied>0){
+      const times = Array.from({length:ev.applied}, (_,k)=>at + landAfter + k*step);
+      if(ev.def){ to._justDefeated = true; to._defeatAt = times[times.length-1]; to._defeatShown = false;
+        setTimeout(triggerDefeatGlowPulse, Math.max(0, to._defeatAt - performance.now()));
+        setTimeout(()=>whenPiecesStill(()=>{ to._justDefeated = false; to._defeatAt = 0; to._prevHp = to._trayPrevHp = to.hp; render(); }), Math.max(0, to._defeatAt - performance.now()) + 900); }
+      hpQueueSteps(to, -1, times);
+      setTimeout(()=>{ if(state && state.units[ev.to]===to) drawDamageArc(ev.from>=0 ? state.units[ev.from] : null, to, ev.amt); }, base + ev.t);
+    } else if(ev.k==="h"){
+      hpQueueSteps(to, +1, Array.from({length:ev.gained}, (_,k)=>at + 80 + k*110));
+    }
+  });
+}
+function mpOnFx(fx){
+  if(!fx || !fx.code || fx.n===mpFxDone) return;
+  mpFxDone = fx.n;
+  if(mpRoomCode && mpLastSentStateCode===fx.code) return;   // our own record echoing back
+  mpFxPending = fx;
+}
 
 // ----- play clock -----
 function clockRemainingMs(player){ return match.clockMin*60000 - getPlayerElapsedMs(player); }
@@ -4581,7 +4634,7 @@ function animateTrayHp(el, from, to){
 // The title shows inside the stats tray as each new game begins (while the board's opening flourish
 // plays), then fades out as the players' stats fade in. A loaded or joined game shows stats right away.
 // Bump with every published change; shown small under the title.
-const APP_VERSION = "v1.12";
+const APP_VERSION = "v1.14";
 document.querySelectorAll("h1.trayColTitle .appVersion").forEach(el=>{ el.textContent = APP_VERSION; });
 let gameStartedFlag = false;
 function isGameStarted(){
@@ -4872,6 +4925,7 @@ function subscribeToRoom(code){
       const newState = decodeGameState(code2);
       applyRemoteMoveAnimationHints(oldUnits, newState.units);
       state = newState;
+      if(mpFxPending && mpFxPending.code===code2){ const fx = mpFxPending; mpFxPending = null; mpPrepareFx(fx.ev, newState.units.some(u=>u._animFrom)); }
       mpLastSentStateCode = code2;          // this board came from the room — never echo it back as if it were ours
       selectedUnit = null;
       moveLock = !!seatSetupPending;
@@ -4964,6 +5018,10 @@ function broadcastStateIfChanged(){
   const code = encodeGameState();
   if(code===mpLastSentStateCode) return;
   mpLastSentStateCode = code;
+  if(typeof mpFxBuf!=="undefined" && mpFxBuf.length){                  // the damage/heal effects that produced this board, for the other device to replay
+    window.FB.set(window.FB.ref(`rooms/${mpRoomCode}/fx`), { code, ev: mpFxBuf, n: ++mpFxSeq }).catch(()=>{});
+    mpFxBuf = [];
+  }
   window.FB.set(window.FB.ref(`rooms/${mpRoomCode}/state`), code).catch(()=>{});
 }
 
