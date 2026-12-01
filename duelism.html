@@ -505,6 +505,10 @@
 
   /* ================= MOBILE LAYOUT ================= */
   html{ -webkit-text-size-adjust:100%; }
+  /* no pull-to-refresh / rubber-band (an accidental refresh ends the game, and could leave the page scrolled) */
+  html, body{ overscroll-behavior:none; }
+  /* when the whole game fits the screen (portrait phones), the page itself never scrolls; popups scroll inside */
+  html.fit-locked, html.fit-locked body{ overflow-y:hidden; }
   body{
     min-height:100vh; min-height:100dvh; gap:0; overflow-x:hidden; touch-action:manipulation;
     padding:max(4px,env(safe-area-inset-top)) max(4px,env(safe-area-inset-right))
@@ -4634,7 +4638,7 @@ function animateTrayHp(el, from, to){
 // The title shows inside the stats tray as each new game begins (while the board's opening flourish
 // plays), then fades out as the players' stats fade in. A loaded or joined game shows stats right away.
 // Bump with every published change; shown small under the title.
-const APP_VERSION = "v1.14";
+const APP_VERSION = "v1.15";
 document.querySelectorAll("h1.trayColTitle .appVersion").forEach(el=>{ el.textContent = APP_VERSION; });
 let gameStartedFlag = false;
 function isGameStarted(){
@@ -5806,6 +5810,14 @@ window.addEventListener("resize", ()=>{ fitScaleWrap(); positionPeekButton(); })
   const boardBox = document.getElementById("boardBox");
   const boardWrap = document.getElementById("boardWrap");
 
+  // Portrait screens where everything fits: lock the page so it can't be scrolled or dragged out of place.
+  function lockIfFits(vw, vh){
+    const root = document.documentElement;
+    root.classList.remove("fit-locked");
+    const fits = vw <= vh * 1.1 && root.scrollHeight <= vh + 2;
+    root.classList.toggle("fit-locked", fits);
+    if(fits && window.scrollY) window.scrollTo(0, 0);
+  }
   // Fit the (fixed-size) board to the screen with a transform; the box reserves the scaled size.
   function layoutMobile(){
     const w = boardWrap.offsetWidth, h = boardWrap.offsetHeight;
@@ -5835,6 +5847,7 @@ window.addEventListener("resize", ()=>{ fitScaleWrap(); positionPeekButton(); })
         sw.style.marginBottom = (-(sw.offsetHeight * (1 - f))).toFixed(1) + "px";
       }
       document.documentElement.classList.toggle("fit-short", f < 1);
+      lockIfFits(vw, vh);
       // Everything rests on the bottom of the screen; any spare height goes above the tray.
       if(vw <= vh * 1.1){
         const padB = parseFloat(getComputedStyle(document.body).paddingBottom) || 0;
@@ -6113,6 +6126,14 @@ window.addEventListener("resize", ()=>{ fitScaleWrap(); positionPeekButton(); })
   window.addEventListener("resize", layoutMobile);
   window.addEventListener("orientationchange", ()=>setTimeout(layoutMobile, 250));
   if(document.fonts && document.fonts.ready) document.fonts.ready.then(layoutMobile);
+  // A refresh (e.g. a hard pull-down) can restore an old scroll position, or measure the screen while the
+  // browser's toolbar is still changing size — then the layout never re-fitted and the page scrolled.
+  // Start at the top, and re-fit whenever the visible area settles or changes.
+  try{ history.scrollRestoration = "manual"; }catch(_){}
+  const relayout = ()=>{ window.scrollTo(0, 0); layoutMobile(); };
+  if(window.visualViewport) window.visualViewport.addEventListener("resize", layoutMobile);
+  window.addEventListener("pageshow", ()=>setTimeout(relayout, 30));
+  window.addEventListener("load", ()=>[60, 400, 1200].forEach(t=>setTimeout(relayout, t)));
   layoutMobile();
 })();
 </script>
