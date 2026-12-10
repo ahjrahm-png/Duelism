@@ -1131,7 +1131,7 @@ const NAMED_CARDS = [
   { name:"Hate", special:false,
     text:"Tap one of your untapped pieces and one of your opponent's. Your opponent's pieces of those two colors split 4 damage." },
   { name:"Death", special:false,
-    text:"Put 1 damage on your opponent's piece with the least HP four times. If you convert minor VP into a major VP this turn, you choose the color instead of your opponent." },
+    text:"Put 1 damage on your opponent's piece with the least HP four times. Your opponent chooses the color of major VP from defeats, and you choose it for converted minor VP." },
   { name:"Law", special:false,
     text:"Put 4 damage on your opponent's piece with the most HP. If this defeats it, gain 1 minor VP instead of the normal VP and take another turn." },
   { name:"Chaos", special:true,
@@ -2951,7 +2951,13 @@ function runNamedCard(name, unit){
         if(k>=4){ endTurn(); return; }
         const minHP = Math.min(...unitsOf(opp).map(u=>u.hp));
         const tied = unitsOf(opp).filter(u=>u.hp===minHP);
-        const apply = (target)=>{ damage(target, 1, unit.color); hit(k+1); };
+        // v1.21: a defeat that would give a major — the opponent chooses its colour (from colours the mover lacks).
+        // A duplicate-colour defeat gives its 2 minor VP as normal.
+        const apply = (target)=>{
+          const newMajor = target.hp<=1 && !state.vp[mover].major.includes(vpFor(target.color, unit.color));
+          if(newMajor) damage(target, 1, unit.color, { chooseAffinityFor: opp, onResolved: ()=>hit(k+1) });
+          else { damage(target, 1, unit.color); hit(k+1); }
+        };
         if(tied.length>1){
           askChoice(`Death — Choose Target (${k+1} of 4)`,
             "Multiple opponent pieces are tied for the least HP. Choose which one takes this 1 damage.",
@@ -4635,7 +4641,7 @@ function animateTrayHp(el, from, to){
 // The title shows inside the stats tray as each new game begins (while the board's opening flourish
 // plays), then fades out as the players' stats fade in. A loaded or joined game shows stats right away.
 // Bump with every published change; shown small under the title.
-const APP_VERSION = "v1.20";
+const APP_VERSION = "v1.21";
 document.querySelectorAll("h1.trayColTitle .appVersion").forEach(el=>{ el.textContent = APP_VERSION; });
 let gameStartedFlag = false;
 function isGameStarted(){
@@ -5756,7 +5762,7 @@ function showRules(){
     <b>Yin/Yang tiles:</b> each has 3 gems of one color and 1 gem of another — landing there deals 3 damage to the opponent's piece matching the first color and 1 damage to the opponent's piece matching the second.<br><br>
     <b>Defeat:</b> a piece hits 0 HP → resets to 8 HP, opponent gains a major VP (or 2 minor VP if they already hold that color).<br><br>
     <b>Ties:</b> if an effect targets the piece with the most or least HP and pieces are tied, whoever is putting the damage on chooses.<br><br>
-    <b>Minor VP:</b> 4 minor VP auto-convert into a major VP of a color you lack, chosen by your opponent; any extra carry over. Effects that give minor VP: a duplicate-color defeat gives 2; Evil and a Law defeat give 1; Good moves 2. (On a Death turn, you choose the color of your own cash-ins.) Life can spend 2 for another turn.<br><br>
+    <b>Minor VP:</b> 4 minor VP auto-convert into a major VP of a color you lack, chosen by your opponent; any extra carry over. Effects that give minor VP: a duplicate-color defeat gives 2; Evil and a Law defeat give 1; Good moves 2. (On Death, your opponent chooses the color of majors from defeats, and you choose the color of your own cash-ins.) Life can spend 2 for another turn.<br><br>
     <b>Choices:</b> you can't choose an option that can't happen.<br><br>
     <b>Win:</b> collect all 6 major VP colors.
     <hr style="border:none;border-top:1px solid rgba(216,178,92,.35);margin:16px 0 12px">
@@ -6493,7 +6499,8 @@ function* named(E, name, ui){
         let target;
         if(tied.length>1){ const kk = yield { p:mover, kind:"deathtie", opts:tied.slice() }; target = tied[kk]; }
         else target = tied[0];
-        yield* damage(E, target, 1, u.col);
+        const newMajor = E.units[target].hp<=1 && E.vp[mover].maj.indexOf(vpFor(E.units[target].col, u.col))<0;   // v1.21
+        yield* damage(E, target, 1, u.col, newMajor ? { chooseAffinityFor:o } : {});
       }
       E.convCh = 0;
       yield* endTurn(E);
