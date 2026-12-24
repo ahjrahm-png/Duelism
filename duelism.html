@@ -1121,19 +1121,20 @@ const NAMED_CARDS = [
   { name:"Dark", special:false,
     text:"Choose one of your other pieces. This piece puts 2 damage on it, then it splits 6 damage evenly among your opponent's pieces in its row and column." },
   { name:"Evil", special:false,
-    text:"Your opponent gains 1 minor VP. Two of their pieces put 3 damage on each other. They choose one and you choose the other, or you choose both if you have fewer major VP." },
+    text:"Each of your opponent's other pieces puts 2 damage on their piece of this piece's color. You choose the order." },
   { name:"Life", special:false,
     text:"Heal 4 HP split among your pieces if you can assign all of it. Take another turn if you can't, or if you spend 2 minor VP." },
   { name:"Good", special:false,
-    text:"Your opponent chooses one of the following twice: you gain 1 minor VP, or they lose 1 minor VP. You choose instead if you have fewer major VP." },
+    text:"Put 1 damage on your opponent's piece with the least HP four times. Your opponent chooses the color of major VP from defeats, and you choose it for converted minor VP." },
   { name:"Love", special:true,
     text:"", specialText:"Swap places with your opponent's piece of the same color, then resolve the space you land on." },
   { name:"Hate", special:false,
     text:"Tap one of your untapped pieces and one of your opponent's. Your opponent's pieces of those two colors split 4 damage." },
   { name:"Death", special:false,
     text:"Put 4 damage on one of your opponent's pieces if that would defeat it. Excess damage carries over and you gain 1 minor VP instead of the normal VP. Take another turn." },
-  { name:"Law", special:false,
-    text:"Put 1 damage on your opponent's piece with the least HP four times. Your opponent chooses the color of major VP from defeats, and you choose it for converted minor VP." },
+  { name:"Law", special:true,
+    text:"Both players lose 1 minor VP at a time until one of you has none. Take another turn.",
+    specialText:"You can only move to Law if both players have at least 1 minor VP." },
   { name:"Chaos", special:true,
     text:"If every piece on the board can heal, each heals 1 HP. Otherwise, each piece puts 1 damage on itself. Take another turn.",
     specialText:"You can only move to Chaos if you have no other legal move." },
@@ -1792,6 +1793,10 @@ function legalMovesFor(unit){
       }
     }
   }
+  // v1.26 Law: "You can only move to Law if both players have at least 1 minor VP."
+  const lawPos = findLawTile();
+  if(lawPos && (state.vp[1].minor<1 || state.vp[2].minor<1))
+    moves = moves.filter(m => !(m.r===lawPos.r && m.c===lawPos.c));
 
   return moves;
 }
@@ -2432,6 +2437,12 @@ function defeatUnit(unit, opts={}){
   const done = opts.onResolved || (()=>{});
   if(opts.skipVP){
     done();
+  } else if(opts.cancel && state.vp[unit.player].major.includes(vpFor(unit.color, opts.chosenAffinity || unit.color))){
+    // v1.25 Law: the defeat's colour is one the defeated piece's owner holds — they lose it instead of the winner gaining it.
+    const vc = vpFor(unit.color, opts.chosenAffinity || unit.color);
+    const L = state.vp[unit.player].major; L.splice(L.indexOf(vc), 1);
+    logMsg(`Law: Player ${unit.player} loses their ${vc} major VP instead of Player ${winner} gaining it.`);
+    done();
   } else if(opts.forceMinor){
     grantMinorVP(winner, null, opts.minorN || 2);
     done();
@@ -2491,7 +2502,7 @@ function grantMajorVPChosen(winner, chooser, onDone){
   );
 }
 
-// Minor VP: 4 make a major. Most effects (including a duplicate-colour defeat) give 2; Evil gives 1.
+// Minor VP: 4 make a major. A duplicate-colour defeat gives 2, a Death defeat gives 1; Law strips both players' minors (v1.26).
 const MINOR_PER_MAJOR = 4;
 // Tray display of a cash-in. "full": the 4 white gems are lit and pulsing — while the conversion is pending, and
 // for at least MINOR_FULL_MS in all. "out": the white gems flicker out as the chosen major glows up (MINOR_OUT_MS).
@@ -2802,25 +2813,18 @@ function runNamedCard(name, unit){
       break;
     }
     case "Evil": {
-      grantMinorVP(opp, null, 1);
-      const oppChoices = unitsOf(opp);
-      // If the lander has fewer major VP than the opponent, the lander picks both pieces (same test as Good).
-      const evilBehind = state.vp[mover].major.length < state.vp[opp].major.length;
-      if(!evilBehind) switchTimer(opp);
-      askChoice(evilBehind ? "Evil — Your Choice" : "Evil — Opponent's Choice",
-        evilBehind ? `Player ${opp} gains a minor VP. You have fewer major VP, so you choose both pieces. Player ${mover}, choose the first of Player ${opp}'s pieces.`
-                   : `Player ${opp} gains a minor VP. Player ${opp}, choose one of your own pieces.`,
-        oppChoices.map(u=>({label:`${cw(u.color)} piece (${u.hp} HP)`, value:u, color:COLOR_HEX[u.color]})),
-        (firstPick)=>{
-          const secondChoices = unitsOf(opp).filter(u=>u!==firstPick);
-          if(!evilBehind) switchTimer(mover);
-          askChoice("Evil — Your Choice", `Player ${mover}, choose another of Player ${opp}'s pieces. The two chosen pieces put 3 damage on each other.`,
-            secondChoices.map(u=>({label:`${cw(u.color)} piece (${u.hp} HP)`, value:u, color:COLOR_HEX[u.color]})),
-            (secondPick)=>{
-              damage(firstPick, 3, secondPick.color, { from: secondPick }); damage(secondPick, 3, firstPick.color, { from: firstPick });
-              logMsg(`Evil: Player ${opp}'s ${cw(firstPick.color)} and ${cw(secondPick.color)} pieces each took 3 damage from each other.`);
-              endTurn();
-            });
+      // v1.24: each of your opponent's other pieces puts 2 damage on their piece of this piece's color, in the order
+      // you choose (the order decides which colour lands a defeat). No minor VP. Same order as the engine.
+      const tgt = unitsOf(opp).find(u=>u.color===unit.color);
+      const others = unitsOf(opp).filter(u=>u!==tgt);
+      askChoice("Evil — Your Choice", `Player ${opp}'s other pieces each put 2 damage on their ${cw(tgt.color)} piece (${tgt.hp} HP). Choose which hits first.`,
+        others.map(u=>({label:`${cw(u.color)} piece first`, value:u, color:COLOR_HEX[u.color]})),
+        (first)=>{
+          const second = others.find(u=>u!==first);
+          damage(tgt, 2, first.color, { from: first });
+          damage(tgt, 2, second.color, { from: second });
+          logMsg(`Evil: Player ${opp}'s ${cw(first.color)} then ${cw(second.color)} pieces each put 2 damage on their ${cw(tgt.color)} piece.`);
+          endTurn();
         });
       break;
     }
@@ -2854,12 +2858,12 @@ function runNamedCard(name, unit){
       });
       break;
     }
-    case "Law": {
-      // v1.22 (was Death in v1.20–1.21): four single points, each on the opponent's lowest-HP piece at that moment (a defeated piece resets,
+    case "Good": {
+      // v1.26 (the v1.22–1.23 Law, renamed Good): four single points, each on the opponent's lowest-HP piece at that moment (a defeated piece resets,
       // so later points move on). Defeats score normally. Any minor VP the mover cashes in this turn: they choose the colour.
       convChooserThisTurn = mover;
       (state.pendingMinorConversions||[]).forEach(c=>{ if(c.player===mover) c.chooser = mover; });
-      logMsg(`Law: 1 damage to the opponent's lowest-HP piece, four times.`);
+      logMsg(`Good: 1 damage to the opponent's lowest-HP piece, four times.`);
       const hit = (k)=>{
         if(state.winner) return;
         if(k>=4){ endTurn(); return; }
@@ -2873,7 +2877,7 @@ function runNamedCard(name, unit){
           else { damage(target, 1, unit.color); hit(k+1); }
         };
         if(tied.length>1){
-          askChoice(`Law — Choose Target (${k+1} of 4)`,
+          askChoice(`Good — Choose Target (${k+1} of 4)`,
             "Multiple opponent pieces are tied for the least HP. Choose which one takes this 1 damage.",
             tied.map(u=>({label:`${cw(u.color)} piece (${u.hp} HP)`, value:u, color:COLOR_HEX[u.color]})),
             apply);
@@ -2960,36 +2964,15 @@ function runNamedCard(name, unit){
       break;
     }
 
-    case "Good": {
-      // Your opponent makes two choices, each one either: you gain 1 minor VP, or they lose 1 minor VP. If you have
-      // fewer major VP than your opponent, you make the choices instead. (Same option order as the engine: gain,
-      // take. With nothing to take, the point is a gain without asking.) Gaining can reach 4 and cash in as
-      // normal once the turn ends.
-      const chooser = state.vp[mover].major.length < state.vp[opp].major.length ? mover : opp;
-      if(chooser !== mover) switchTimer(chooser);
-      const point = (n)=>{
-        if(n > 2){ if(chooser !== mover) switchTimer(mover); endTurn(); return; }
-        const apply = (v)=>{
-          if(v === "take"){
-            state.vp[opp].minor -= 1;
-            logMsg(`Good: Player ${opp} loses a minor VP (now ${state.vp[opp].minor}).`);
-          } else {
-            grantMinorVP(mover, null, 1);
-            logMsg(`Good: Player ${mover} gains a minor VP.`);
-          }
-          render();
-          point(n + 1);
-        };
-        if(state.vp[opp].minor <= 0){ apply("gain"); return; }
-        const who = chooser === mover ? "Your" : `Player ${chooser}'s`;
-        askChoice(
-          `Good — ${who} Choice (${n} of 2)`,
-          `Player ${mover} has ${state.vp[mover].minor} minor VP; Player ${opp} has ${state.vp[opp].minor}.`,
-          [ { label:`Player ${mover} gains 1 minor VP`, value:"gain" },
-            { label:`Player ${opp} loses 1 minor VP`, value:"take" } ],
-          apply, { hideCancel:true });
-      };
-      point(1);
+    case "Law": {
+      // v1.26: both players lose minor VP one at a time until one has none (each loses the smaller count), then take another turn.
+      // Only reachable when both players hold at least 1 minor VP (see legalMovesFor).
+      const k = Math.min(state.vp[1].minor, state.vp[2].minor);
+      state.vp[1].minor -= k; state.vp[2].minor -= k;
+      logMsg(`Law: both players lose ${k} minor VP (now ${state.vp[1].minor}–${state.vp[2].minor}). Player ${mover} takes another turn.`);
+      render();
+      pendingExtraTurn = true;
+      endTurn();
       break;
     }
     case "Chaos": {
@@ -4633,7 +4616,7 @@ function animateTrayHp(el, from, to){
 // The title shows inside the stats tray as each new game begins (while the board's opening flourish
 // plays), then fades out as the players' stats fade in. A loaded or joined game shows stats right away.
 // Bump with every published change; shown small under the title.
-const APP_VERSION = "v1.23";
+const APP_VERSION = "v1.26";
 document.querySelectorAll("h1.trayColTitle .appVersion").forEach(el=>{ el.textContent = APP_VERSION; });
 let gameStartedFlag = false;
 function isGameStarted(){
@@ -5754,7 +5737,7 @@ function showRules(){
     <b>Yin/Yang tiles:</b> each has 3 gems of one color and 1 gem of another — landing there deals 3 damage to the opponent's piece matching the first color and 1 damage to the opponent's piece matching the second.<br><br>
     <b>Defeat:</b> a piece hits 0 HP → resets to 8 HP, opponent gains a major VP (or 2 minor VP if they already hold that color).<br><br>
     <b>Ties:</b> if an effect targets the piece with the most or least HP and pieces are tied, whoever is putting the damage on chooses.<br><br>
-    <b>Minor VP:</b> 4 minor VP auto-convert into a major VP of a color you lack, chosen by your opponent; any extra carry over. Effects that give minor VP: a duplicate-color defeat gives 2; Evil and a Death defeat give 1; Good moves 2. (On Law, your opponent chooses the color of majors from defeats, and you choose the color of your own cash-ins.) Life can spend 2 for another turn.<br><br>
+    <b>Minor VP:</b> 4 minor VP auto-convert into a major VP of a color you lack, chosen by your opponent; any extra carry over. Effects that give minor VP: a duplicate-color defeat gives 2; a Death defeat gives 1. Law makes both players lose minor VP until one has none (only when both hold some). On Good, your opponent chooses the color of majors from defeats, and you choose the color of your own cash-ins. Life can spend 2 for another turn.<br><br>
     <b>Choices:</b> you can't choose an option that can't happen.<br><br>
     <b>Win:</b> collect all 6 major VP colors.
     <hr style="border:none;border-top:1px solid rgba(216,178,92,.35);margin:16px 0 12px">
@@ -6231,7 +6214,7 @@ function baseLegal(E, ui){
 }
 
 
-// Legal destination squares (r*4+c) for a unit, including the Chaos restriction (the only gated space).
+// Legal destination squares (r*4+c) for a unit, including the Chaos and Law restrictions.
 function legalMoves(E, ui){
   let moves = baseLegal(E, ui);
   if(moves.length===0) return moves;
@@ -6242,6 +6225,8 @@ function legalMoves(E, ui){
     const anyOther = IDX[u.p].some(i=>baseLegal(E,i).some(m=>m!==chaos));
     if(anyOther) moves = moves.filter(m=>m!==chaos);
   }
+  // v1.26 Law: only when both players hold at least 1 minor VP.
+  if(E.vp[1].min<1 || E.vp[2].min<1){ const law = findTile(E, "Law"); if(law>=0) moves = moves.filter(m=>m!==law); }
   return moves;
 }
 
@@ -6260,7 +6245,7 @@ function readyAll(E, p){
 function heal(u, amt){ u.hp = Math.min(8, u.hp + amt); }
 function checkWin(E, p){ if(!E.winner && E.vp[p].maj.length>=6) E.winner = p; }   // first to 6 wins
 
-// Minor VP: 4 make a major. Most effects (including a duplicate-colour defeat) give 2; Evil gives 1.
+// Minor VP: 4 make a major. A duplicate-colour defeat gives 2, a Death defeat gives 1; Law strips both players' minors (v1.26).
 function grantMinorVP(E, p, chooser, n){
   const b = E.vp[p];
   b.min += (n || 2);
@@ -6269,8 +6254,7 @@ function grantMinorVP(E, p, chooser, n){
 function grantMajorVP(E, p, srcColor, chosenAff){
   const vc = vpFor(srcColor, chosenAff);
   const b = E.vp[p];
-  if(b.maj.indexOf(vc)>=0) grantMinorVP(E, p, null, 2);
-  else if(E.deathKO) grantMinorVP(E, p, null, 2);
+  if(b.maj.indexOf(vc)>=0) grantMinorVP(E, p, null, 2);   // v1.25: a duplicate gives 2 again
   else { b.maj.push(vc); checkWin(E, p); }
 }
 function loseMinorVP(E, p){ if(E.vp[p].min>=2){ E.vp[p].min -= 2; return true; } return false; }
@@ -6290,7 +6274,11 @@ function* defeat(E, ui, o){
   const u = E.units[ui];
   const winner = opp(u.p);
   u.hp = (o.resetHP!==undefined) ? o.resetHP : 8;
-  if(o.minorN){ grantMinorVP(E, winner, null, o.minorN); return; }   // v1.20: Law's defeat gives 1 minor instead
+  if(o.minorN){ grantMinorVP(E, winner, null, o.minorN); return; }   // Death's defeat gives 1 minor instead
+  if(o.cancel){   // v1.25 Law: the owner loses that colour instead, if they hold it
+    const vc = vpFor(u.col, o.chosenAffinity || u.col), L = E.vp[u.p].maj, ix = L.indexOf(vc);
+    if(ix>=0){ L.splice(ix,1); return; }
+  }
   if(o.chooseAffinityFor){
     const chooser = o.chooseAffinityFor;
     const missing = MAJOR_VP.filter(c=>E.vp[winner].maj.indexOf(c)<0);
@@ -6389,15 +6377,13 @@ function* named(E, name, ui){
       break;
     }
     case "Evil": {
-      grantMinorVP(E, o, null, 1);
-      const k1 = yield { p:(E.vp[mover].maj.length < E.vp[o].maj.length ? mover : o), kind:"evil1", opts:theirs.slice() };   // behind on majors: the lander picks both
-      const first = theirs[k1];
-      const second = theirs.filter(i=>i!==first);
-      const k2 = yield { p:mover, kind:"evil2", opts:second };
-      const sp = second[k2];
-      const fc = E.units[first].col, sc = E.units[sp].col;
-      yield* damage(E, first, 3, sc);
-      yield* damage(E, sp, 3, fc);
+      // v1.24: each of your opponent's other pieces puts 2 damage on their piece of this piece's color, in the
+      // order you choose (the order decides which colour lands a defeat). No minor VP.
+      const tgt = theirs.find(i=>E.units[i].col===u.col);
+      const others = theirs.filter(i=>i!==tgt);
+      const k = yield { p:mover, kind:"evil2", opts:others };
+      yield* damage(E, tgt, 2, E.units[others[k]].col);
+      yield* damage(E, tgt, 2, E.units[others[1-k]].col);
       yield* endTurn(E);
       break;
     }
@@ -6426,8 +6412,8 @@ function* named(E, name, ui){
       yield* endTurn(E);
       break;
     }
-    case "Law": {
-      // v1.20: four single points, each on their lowest-HP piece at that moment; defeats score normally;
+    case "Good": {
+      // v1.26 (the v1.22–1.23 Law, renamed Good): four single points, each on their lowest-HP piece at that moment; defeats score normally;
       // the mover picks the colour of any cash-in of their own this turn.
       E.convCh = mover;
       E.pconv.forEach(c=>{ if(c.p===mover) c.ch = mover; });
@@ -6497,17 +6483,11 @@ function* named(E, name, ui){
       break;
     }
 
-    case "Good": {
-      // Your opponent makes two choices, each one either: you gain 1 minor VP, or they lose 1 minor VP. If you have
-      // fewer major VP than your opponent, you make the choices instead. Options "gain", "take" — asked only while
-      // the opponent has a minor to lose (you can't choose an option that can't happen); otherwise it's a gain.
-      // Gaining can reach 4 and cash in as normal at the end of the turn (opponent picks the colour).
-      const chooser = E.vp[mover].maj.length < E.vp[o].maj.length ? mover : o;
-      for(let n=0;n<2;n++){
-        let v = "gain";
-        if(E.vp[o].min > 0){ const k = yield { p:chooser, kind:"lawpoint", opts:["gain","take"] }; v = k ? "take" : "gain"; }
-        if(v === "take") E.vp[o].min -= 1; else grantMinorVP(E, mover, null, 1);
-      }
+    case "Law": {
+      // v1.26: both lose the smaller minor count, then take another turn (only reachable when both hold minors).
+      const k = Math.min(E.vp[1].min, E.vp[2].min);
+      E.vp[1].min -= k; E.vp[2].min -= k;
+      E.extra = true;
       yield* endTurn(E);
       break;
     }
@@ -6612,7 +6592,7 @@ function hasMaj(E, p, col){ return E.vp[p].maj.indexOf(col) >= 0; }
 function killThreat(E, p){
   const o = opp(p), theirs = IDX[o], U = E.units;
   const best = [0,0,0,0,0,0];
-  const val = (src, i)=> hasMaj(E, p, vpFor(src, U[i].col)) ? 0.5 : 1;
+  const val = (src, i)=> hasMaj(E, p, vpFor(src, U[i].col)) ? 0.5 : 1;   // a duplicate gives 2 minors
   const hit = (i, v)=>{ if(v>best[i]) best[i]=v; };
   for(const ui of IDX[p]){
     const u = U[ui];
@@ -6628,9 +6608,9 @@ function killThreat(E, p){
       }
       switch(t.name){
         case "Light": for(const i of theirs) if(U[i].hp<=1) hit(i, val(u.col,i)); break;
-        case "Law": { let mn=9; for(const i of theirs) mn=Math.min(mn,U[i].hp); if(mn<=4) for(const i of theirs) if(U[i].hp===mn) hit(i, val(u.col,i)); break; } // four points to the weakest, normal scoring (v1.22)
+        case "Good": { let mn=9; for(const i of theirs) mn=Math.min(mn,U[i].hp); if(mn<=4) for(const i of theirs) if(U[i].hp===mn) hit(i, val(u.col,i)); break; } // four points to the weakest; opponent picks the colour (v1.26)
         case "Death": for(const i of theirs) if(U[i].hp<=4) hit(i, 0.75); break; // any piece at 4 or less: minor VP + extra turn (v1.22)
-        case "Evil": for(const i of theirs) if(U[i].hp<=4) hit(i, 0.75); break;
+        case "Evil": for(const i of theirs) if(U[i].col===u.col && U[i].hp<=4){ const ot=theirs.filter(j=>j!==i); hit(i, Math.max(val(U[ot[0]].col,i), val(U[ot[1]].col,i))); } break; // their piece of the lander's colour; you pick the scoring colour (v1.24)
         case "Hate": for(const i of theirs) if(U[i].hp<=2) hit(i, val(u.col,i)); break;
       }
     }
