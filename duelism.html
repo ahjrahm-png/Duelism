@@ -1131,7 +1131,7 @@ const NAMED_CARDS = [
   { name:"Hate", special:false,
     text:"Tap one of your untapped pieces and one of your opponent's. Your opponent's pieces of those two colors split 4 damage." },
   { name:"Death", special:false,
-    text:"Put 4 damage on one of your opponent's pieces if that would defeat it. Excess damage carries over and you gain 1 minor VP instead of the normal VP. Take another turn." },
+    text:"Put 4 damage on your opponent's piece with the least HP. If this defeats it, it resets with the leftover damage still on it, you gain 2 minor VP instead of a major VP, and you take another turn." },
   { name:"Law", special:true,
     text:"Both players lose 1 minor VP at a time until one of you has none. Take another turn.",
     specialText:"You can only move to Law if both players have at least 1 minor VP." },
@@ -2502,7 +2502,7 @@ function grantMajorVPChosen(winner, chooser, onDone){
   );
 }
 
-// Minor VP: 4 make a major. A duplicate-colour defeat gives 2, a Death defeat gives 1; Law strips both players' minors (v1.26).
+// Minor VP: 4 make a major. A duplicate-colour defeat gives 2, a Death defeat gives 2; Law strips both players' minors (v1.27).
 const MINOR_PER_MAJOR = 4;
 // Tray display of a cash-in. "full": the 4 white gems are lit and pulsing — while the conversion is pending, and
 // for at least MINOR_FULL_MS in all. "out": the white gems flicker out as the chosen major glows up (MINOR_OUT_MS).
@@ -2869,11 +2869,10 @@ function runNamedCard(name, unit){
         if(k>=4){ endTurn(); return; }
         const minHP = Math.min(...unitsOf(opp).map(u=>u.hp));
         const tied = unitsOf(opp).filter(u=>u.hp===minHP);
-        // v1.21: a defeat that would give a major — the opponent chooses its colour (from colours the mover lacks).
-        // A duplicate-colour defeat gives its 2 minor VP as normal.
+        // Every defeat gives a major in a colour the mover lacks, chosen by the opponent (built-in duplicate protection).
         const apply = (target)=>{
-          const newMajor = target.hp<=1 && !state.vp[mover].major.includes(vpFor(target.color, unit.color));
-          if(newMajor) damage(target, 1, unit.color, { chooseAffinityFor: opp, onResolved: ()=>hit(k+1) });
+          const willDefeat = target.hp<=1;   // v1.26.1: every Good defeat is a new major, colour chosen by the opponent from the mover's missing colours
+          if(willDefeat) damage(target, 1, unit.color, { chooseAffinityFor: opp, onResolved: ()=>hit(k+1) });
           else { damage(target, 1, unit.color); hit(k+1); }
         };
         if(tied.length>1){
@@ -2946,24 +2945,37 @@ function runNamedCard(name, unit){
       break;
     }
     case "Death": {
-      // v1.22: 4 damage to an opponent piece this would defeat (the lander picks if several); that defeat gives
-      // 1 minor VP instead of the normal VP. Another turn either way. (Mirror of Life.)
-      const cands = unitsOf(opp).filter(u=>u.hp<=4);
-      const finish = ()=>{ pendingExtraTurn = true; endTurn(); };
-      if(!cands.length){ logMsg(`Death: no opponent piece can be defeated — take another turn.`); finish(); break; }
+      const minHP = Math.min(...unitsOf(opp).map(u=>u.hp));
+      const tied = unitsOf(opp).filter(u=>u.hp===minHP);
       const applyDeath = (target)=>{
-        logMsg(`Death: 4 damage defeats Player ${opp}'s ${cw(target.color)} piece — 1 minor VP instead of the normal VP, and another turn.`);
-        damage(target, 4, unit.color, { forceMinor:true, minorN:1, resetHP: 8-(4-target.hp) });   // v1.23: excess carries over
-        finish();
+        const preHP = target.hp;
+        const willDefeat = preHP > 0 && preHP <= 4;
+        // Excess damage carries over: the piece doesn't reset to a full 8 HP, it rests with
+        // however much damage exceeded what was needed to defeat it (e.g. a piece at 3 HP takes
+        // 4 damage — 1 damage is "excess" beyond the kill, so it resets to 8-1=7, not 8).
+        const excess = willDefeat ? (4 - preHP) : 0;
+        const resetHP = 8 - excess;
+        // v1.27 (restored v1.18 Death): replaces the defeat's VP with 2 minor VP (whether or not the colour would have been a duplicate).
+        damage(target, 4, unit.color, willDefeat ? { resetHP, forceMinor:true } : {});
+        if(willDefeat){
+          logMsg(`Death: the defeat gives 2 minor VP instead of a major VP.`);
+          pendingExtraTurn = true;
+          logMsg(`Death: takes another turn instead of the normal defeat effect.`);
+        } else {
+          logMsg(`Death: 4 damage to opponent's lowest-HP piece.`);
+        }
+        endTurn();
       };
-      if(cands.length>1){
-        askChoice("Death — Your Choice", `Player ${mover}, choose which of Player ${opp}'s pieces to defeat.`,
-          cands.map(u=>({label:`${cw(u.color)} piece (${u.hp} HP)`, value:u, color:COLOR_HEX[u.color]})),
-          (target)=>{ applyDeath(target); });
-      } else applyDeath(cands[0]);
+      if(tied.length>1){
+        askChoice("Death — Choose Target",
+          "Multiple opponent pieces are tied for the least HP. Choose which one takes 4 damage.",
+          tied.map(u=>({label:`${cw(u.color)} piece (${u.hp} HP)`, value:u, color:COLOR_HEX[u.color]})),
+          applyDeath);
+      } else {
+        applyDeath(tied[0]);
+      }
       break;
     }
-
     case "Law": {
       // v1.26: both players lose minor VP one at a time until one has none (each loses the smaller count), then take another turn.
       // Only reachable when both players hold at least 1 minor VP (see legalMovesFor).
@@ -4616,7 +4628,7 @@ function animateTrayHp(el, from, to){
 // The title shows inside the stats tray as each new game begins (while the board's opening flourish
 // plays), then fades out as the players' stats fade in. A loaded or joined game shows stats right away.
 // Bump with every published change; shown small under the title.
-const APP_VERSION = "v1.26";
+const APP_VERSION = "v1.27";
 document.querySelectorAll("h1.trayColTitle .appVersion").forEach(el=>{ el.textContent = APP_VERSION; });
 let gameStartedFlag = false;
 function isGameStarted(){
@@ -5737,7 +5749,7 @@ function showRules(){
     <b>Yin/Yang tiles:</b> each has 3 gems of one color and 1 gem of another — landing there deals 3 damage to the opponent's piece matching the first color and 1 damage to the opponent's piece matching the second.<br><br>
     <b>Defeat:</b> a piece hits 0 HP → resets to 8 HP, opponent gains a major VP (or 2 minor VP if they already hold that color).<br><br>
     <b>Ties:</b> if an effect targets the piece with the most or least HP and pieces are tied, whoever is putting the damage on chooses.<br><br>
-    <b>Minor VP:</b> 4 minor VP auto-convert into a major VP of a color you lack, chosen by your opponent; any extra carry over. Effects that give minor VP: a duplicate-color defeat gives 2; a Death defeat gives 1. Law makes both players lose minor VP until one has none (only when both hold some). On Good, your opponent chooses the color of majors from defeats, and you choose the color of your own cash-ins. Life can spend 2 for another turn.<br><br>
+    <b>Minor VP:</b> 4 minor VP auto-convert into a major VP of a color you lack, chosen by your opponent; any extra carry over. Effects that give minor VP: a duplicate-color defeat gives 2; a Death defeat gives 2. Law makes both players lose minor VP until one has none (only when both hold some). On Good, your opponent chooses the color of majors from defeats, and you choose the color of your own cash-ins. Life can spend 2 for another turn.<br><br>
     <b>Choices:</b> you can't choose an option that can't happen.<br><br>
     <b>Win:</b> collect all 6 major VP colors.
     <hr style="border:none;border-top:1px solid rgba(216,178,92,.35);margin:16px 0 12px">
@@ -6245,7 +6257,7 @@ function readyAll(E, p){
 function heal(u, amt){ u.hp = Math.min(8, u.hp + amt); }
 function checkWin(E, p){ if(!E.winner && E.vp[p].maj.length>=6) E.winner = p; }   // first to 6 wins
 
-// Minor VP: 4 make a major. A duplicate-colour defeat gives 2, a Death defeat gives 1; Law strips both players' minors (v1.26).
+// Minor VP: 4 make a major. A duplicate-colour defeat gives 2, a Death defeat gives 2; Law strips both players' minors (v1.27).
 function grantMinorVP(E, p, chooser, n){
   const b = E.vp[p];
   b.min += (n || 2);
@@ -6423,8 +6435,8 @@ function* named(E, name, ui){
         let target;
         if(tied.length>1){ const kk = yield { p:mover, kind:"deathtie", opts:tied.slice() }; target = tied[kk]; }
         else target = tied[0];
-        const newMajor = E.units[target].hp<=1 && E.vp[mover].maj.indexOf(vpFor(E.units[target].col, u.col))<0;   // v1.21
-        yield* damage(E, target, 1, u.col, newMajor ? { chooseAffinityFor:o } : {});
+        const willDefeat = E.units[target].hp<=1;   // v1.26.1: every Good defeat is a new major, opponent picks from the mover's missing colours
+        yield* damage(E, target, 1, u.col, willDefeat ? { chooseAffinityFor:o } : {});
       }
       E.convCh = 0;
       yield* endTurn(E);
@@ -6470,19 +6482,19 @@ function* named(E, name, ui){
       break;
     }
     case "Death": {
-      // v1.22: 4 damage to a piece this would defeat (lander picks); 1 minor VP instead of the normal VP; another turn either way.
-      const cands = theirs.filter(i=>E.units[i].hp<=4);
-      if(cands.length){
-        let target;
-        if(cands.length>1){ const k = yield { p:mover, kind:"deathtie", opts:cands.slice() }; target = cands[k]; }
-        else target = cands[0];
-        yield* damage(E, target, 4, u.col, { minorN:1, resetHP: 8-(4-E.units[target].hp) });   // v1.23: excess carries over
-      }
-      E.extra = true;
+      const minHP = Math.min(...theirs.map(i=>E.units[i].hp));
+      const tied = theirs.filter(i=>E.units[i].hp===minHP);
+      let target;
+      if(tied.length>1){ const k = yield { p:mover, kind:"deathtie", opts:tied.slice() }; target = tied[k]; }
+      else target = tied[0];
+      const pre = E.units[target].hp;
+      const willDefeat = pre>0 && pre<=4;
+      const excess = willDefeat ? (4-pre) : 0;
+      yield* damage(E, target, 4, u.col, willDefeat ? { resetHP: 8-excess, minorN:2 } : {});
+      if(willDefeat) E.extra = true;
       yield* endTurn(E);
       break;
     }
-
     case "Law": {
       // v1.26: both lose the smaller minor count, then take another turn (only reachable when both hold minors).
       const k = Math.min(E.vp[1].min, E.vp[2].min);
@@ -6608,8 +6620,8 @@ function killThreat(E, p){
       }
       switch(t.name){
         case "Light": for(const i of theirs) if(U[i].hp<=1) hit(i, val(u.col,i)); break;
-        case "Good": { let mn=9; for(const i of theirs) mn=Math.min(mn,U[i].hp); if(mn<=4) for(const i of theirs) if(U[i].hp===mn) hit(i, val(u.col,i)); break; } // four points to the weakest; opponent picks the colour (v1.26)
-        case "Death": for(const i of theirs) if(U[i].hp<=4) hit(i, 0.75); break; // any piece at 4 or less: minor VP + extra turn (v1.22)
+        case "Good": { let mn=9; for(const i of theirs) mn=Math.min(mn,U[i].hp); if(mn<=4) for(const i of theirs) if(U[i].hp===mn) hit(i, 1); break; } // four points to the weakest; always a new major (v1.26.1)
+        case "Death": { let mn=9; for(const i of theirs) mn=Math.min(mn,U[i].hp); if(mn<=4) for(const i of theirs) if(U[i].hp===mn) hit(i, 0.75); break; } // lowest piece: 2 minor VP + extra turn (v1.27, restored v1.18)
         case "Evil": for(const i of theirs) if(U[i].col===u.col && U[i].hp<=4){ const ot=theirs.filter(j=>j!==i); hit(i, Math.max(val(U[ot[0]].col,i), val(U[ot[1]].col,i))); } break; // their piece of the lander's colour; you pick the scoring colour (v1.24)
         case "Hate": for(const i of theirs) if(U[i].hp<=2) hit(i, val(u.col,i)); break;
       }
